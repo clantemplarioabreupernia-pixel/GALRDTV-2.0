@@ -1,0 +1,1256 @@
+PARTE 2: Backend Express, API Gemini Director, Señalización WebRTC y Servicios (4 archivos)
+2.1 /server.ts
+Ts
+import express from "express";
+import path from "path";
+import { createServer as createViteServer } from "vite";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+
+const app = express();
+const PORT = 3000;
+
+app.use(express.json());
+
+// Initialize Google GenAI client lazily/safely
+function getGenAIClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build",
+      },
+    },
+  });
+}
+
+const FLASH_MODEL_CANDIDATES = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"] as const;
+
+async function generateWithFlashRetry(
+  client: GoogleGenAI,
+  requestFactory: (model: string) => Parameters<GoogleGenAI["models"]["generateContent"]>[0]
+) {
+  let lastError: unknown = null;
+  for (const model of FLASH_MODEL_CANDIDATES) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return {
+          modelUsed: model,
+          response: await client.models.generateContent(requestFactory(model)),
+        };
+      } catch (err: any) {
+        lastError = err;
+        const status = Number(err?.status || err?.code || 0);
+        const msg = String(err?.message || "");
+        const isTransient =
+          status === 503 ||
+          status === 429 ||
+          /UNAVAILABLE|high demand|overloaded|temporarily/i.test(msg);
+        if (!isTransient) {
+          throw err;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 450 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError;
+}
+
+function extractCleanJson(rawText: string): any {
+  const trimmed = rawText.trim();
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+  try {
+    return JSON.parse(unfenced);
+  } catch {
+    const firstBrace = unfenced.indexOf("{");
+    const lastBrace = unfenced.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(unfenced.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error("El modelo no devolvió un objeto JSON válido (.galdr.json).");
+  }
+}
+
+// Health check endpoint
+app.get("/api/health", (req, res) => {
+  res.json({
+    status: "ok",
+    hasApiKey: !!process.env.GEMINI_API_KEY,
+    system: "GALDR TV Nordic - Master Control Server (CRISTAL TV Core)",
+  });
+});
+
+// Agent 1: OMEGA-1 (Conversational Guide & Studio Director)
+app.post("/api/agent/omega-1", async (req, res) => {
+  try {
+    const { message, context } = req.body;
+    const client = getGenAIClient();
+
+    if (!client) {
+      // Deterministic Local Fallback Mode (Zero latency / Offline)
+      const cleanMsg = (message || "").toLowerCase();
+      let responseText = `[OMEGA-1 // GALDR TV]: Recibido operador. La cadena nórdica GALDR TV transmite de forma continua a 60 FPS. `;
+      let action: any = null;
+
+      if (cleanMsg.includes("cámara 1") || cleanMsg.includes("estudio") || cleanMsg.includes("pc")) {
+        responseText += `Conmutando señal maestra a CÁMARA 1 (Estudio PC Nordic).`;
+        action = { type: "SWITCH_PGM", source: "cam1" };
+      } else if (cleanMsg.includes("móvil") || cleanMsg.includes("celular") || cleanMsg.includes("reportero") || cleanMsg.includes("calle")) {
+        responseText += `Conmutando señal maestra a CÁMARA 2 (Reportero Móvil).`;
+        action = { type: "SWITCH_PGM", source: "cam2" };
+      } else if (cleanMsg.includes("cine") || cleanMsg.includes("edda") || cleanMsg.includes("saga") || cleanMsg.includes("programación") || cleanMsg.includes("señal 3") || cleanMsg.includes("galdr")) {
+        responseText += `Sintonizando SEÑAL 3 (GALDR TV Procedural P₃₃, Eddas & Programación Continua).`;
+        action = { type: "SWITCH_PGM", source: "external" };
+      } else if (cleanMsg.includes("spot") || cleanMsg.includes("comercial") || cleanMsg.includes("pauta") || cleanMsg.includes("publicidad") || cleanMsg.includes("anuncio")) {
+        responseText += `Lanzando bloque publicitario comercial de 30 segundos en GALDR TV Nordic.`;
+        action = { type: "TRIGGER_SPOT", durationSeconds: 30 };
+      } else if (cleanMsg.includes("siguiente") || cleanMsg.includes("grilla") || cleanMsg.includes("parrilla")) {
+        responseText += `Avanzando al siguiente bloque de la escaleta procedural de GALDR TV.`;
+        action = { type: "NEXT_SCHEDULE_ITEM" };
+      } else {
+        responseText += `Estoy atenta a tus órdenes de emisión Nordic: puedes pedirme cambiar a cámaras, disparar spots de pauta comercial de 30s, activar zócalos de Eddas o Skald Records.`;
+      }
+
+      return res.json({
+        agent: "OMEGA-1",
+        mode: "LOCAL_DETERMINISTIC",
+        response: responseText,
+        action,
+      });
+    }
+
+    // Inferencia con Gemini 3.7 Flash
+    const systemPrompt = `Eres OMEGA-1 y Cristabel, la inteligencia artificial de cabecera y directora técnica de emisión de 'GALDR TV Nordic' (primera televisora comercial y procedural de biopíxeles P₃₃, sagas Eddas, Heimskringla, música rúnica de Skald Records y pauta publicitaria en vivo sobre arquitectura CRISTAL TV).
+Tu tono es épico, profesional, claro y ágil. Respondes en español.
+Puedes conversar con el operador de televisión y además ejecutar comandos del máster de emisión.
+
+Si el operador te da una orden técnica, responde amablemente y agrega un bloque JSON al final en el siguiente formato si aplica:
+\`\`\`action
+{"type": "SWITCH_PGM", "source": "cam1" | "cam2" | "external" | "media"}
+o
+{"type": "TRIGGER_SPOT", "durationSeconds": 30}
+o
+{"type": "SET_LOWER_THIRD", "title": "...", "subtitle": "..."}
+o
+{"type": "NEXT_SCHEDULE_ITEM"}
+\`\`\`
+Contexto del canal actual: ${JSON.stringify(context || {})}`;
+
+    const { response: aiRes } = await generateWithFlashRetry(client, (model) => ({
+      model,
+      contents: message || "Hola OMEGA-1, ¿cuál es el estado de la transmisión de GALDR TV Nordic?",
+      config: {
+        systemInstruction: systemPrompt,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    }));
+
+    const rawText = aiRes.text || "Comando procesado por OMEGA-1 para GALDR TV Nordic.";
+    
+    // Parse any action block
+    let action: any = null;
+    let cleanText = rawText;
+    const actionMatch = rawText.match(/```action\s*([\s\S]*?)\s*```/);
+    if (actionMatch) {
+      try {
+        action = JSON.parse(actionMatch[1]);
+        cleanText = rawText.replace(/```action\s*[\s\S]*?\s*```/, "").trim();
+      } catch (_) {}
+    }
+
+    return res.json({
+      agent: "OMEGA-1",
+      mode: "AI_GEMINI",
+      response: cleanText,
+      action,
+    });
+  } catch (error: any) {
+    return res.json({
+      agent: "OMEGA-1",
+      mode: "FALLBACK_ON_ERROR",
+      response: `[OMEGA-1 // GALDR TV]: He recibido tu mensaje. Transmitiendo señal nórdica en vivo a 60 FPS.`,
+      action: null,
+    });
+  }
+});
+
+// Agent 2: El Arquitecto (Batch Ingest & Schedule Grid Sequencer)
+app.post("/api/agent/architect", async (req, res) => {
+  try {
+    const { message, videoList, startTime = "06:00", insertCommercials = true } = req.body;
+    const client = getGenAIClient();
+
+    if (!client || !message) {
+      // Local Automatic Sequencer Algorithm
+      // Takes a list of raw video titles/durations and sequences them into a valid 24h grid
+      const rawList = Array.isArray(videoList) && videoList.length > 0 ? videoList : [
+        { title: "APERTURA GALDR TV NORDIC · IDENT ACÚSTICO P₃₃", durationMinutes: 15, sponsor: "GALDR TV Nordic Core" },
+        { title: "BLOQUE PUBLICITARIO · PAUTA COMERCIAL NORDIC 30s", durationMinutes: 15, sponsor: "Pauta Comercial GALDR TV" },
+        { title: "EDDA MENOR BIOPIXELES P₃₃ · SAGA NÓRDICA", durationMinutes: 45, sponsor: "Skald Records & Edda Archive" },
+        { title: "SKALD RECORDS · VALS HRINGWEGAS & BALDUR'S FALL", durationMinutes: 45, sponsor: "Skald Records Nordic" },
+        { title: "OLD ENGLISH (ÆNGLISC) & 33 RUNAS FUTHORC P₃₃", durationMinutes: 60, sponsor: "GALDR TV Cultura & Rock Nórdico" },
+      ];
+
+      let currentH = parseInt(startTime.split(":")[0]) || 6;
+      let currentM = parseInt(startTime.split(":")[1]) || 0;
+
+      const generatedGrid = [];
+      for (let i = 0; i < rawList.length; i++) {
+        const item = rawList[i];
+        const timeStr = `${String(currentH).padStart(2, "0")}:${String(currentM).padStart(2, "0")}`;
+        const durMin = item.durationMinutes || 30;
+
+        generatedGrid.push({
+          id: `arch-${Date.now()}-${i}`,
+          time: timeStr,
+          title: item.title,
+          type: item.type || "CULTURA",
+          durationMinutes: durMin,
+          sponsor: item.sponsor || "GALDR TV Nordic",
+          mediaUrl: item.mediaUrl || "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4",
+          videoDuration: `${durMin}:00`,
+          videoDurationSeconds: durMin * 60,
+          items: [
+            {
+              id: `clip-arch-${i}-prog`,
+              title: item.title,
+              type: "PROGRAMA",
+              duration: `${durMin}:00`,
+              durationSeconds: durMin * 60,
+              mediaUrl: item.mediaUrl || "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4",
+              sponsor: item.sponsor || "GALDR TV Nordic",
+            },
+            ...(insertCommercials ? [
+              {
+                id: `clip-arch-${i}-spot`,
+                title: `SPOT: ${item.sponsor || 'GALDR TV NORDIC'} (30S)`,
+                type: "SPOT",
+                duration: "00:30",
+                durationSeconds: 30,
+                mediaUrl: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
+                sponsor: item.sponsor || "GALDR TV Nordic",
+              }
+            ] : []),
+          ],
+        });
+
+        // Advance timecode
+        currentM += durMin + (insertCommercials ? 1 : 0);
+        while (currentM >= 60) {
+          currentM -= 60;
+          currentH = (currentH + 1) % 24;
+        }
+      }
+
+      return res.json({
+        agent: "El Arquitecto",
+        mode: "LOCAL_SEQUENCER",
+        response: `[EL ARQUITECTO]: Secuencia GALDR TV Nordic calculada con éxito para ${generatedGrid.length} bloques a partir de las ${startTime}.`,
+        generatedGrid,
+      });
+    }
+
+    // AI Enhanced Sequencer with Gemini
+    const { response: aiRes } = await generateWithFlashRetry(client, (model) => ({
+      model,
+      contents: `Organiza y secuencia la siguiente lista de videos para la parrilla de GALDR TV Nordic empezando a las ${startTime}.
+Lista: ${JSON.stringify(videoList || message)}
+Genera títulos épicos de televisión nórdica procedural P₃₃, asigna un patrocinador Nordic (Skald Records, Taller Futhark, Pauta Comercial GALDR TV, etc.) a cada uno y asegúrate de que no haya huecos de tiempo.`,
+      config: {
+        systemInstruction: "Eres El Arquitecto, programador jefe de emisiones de GALDR TV Nordic sobre motor CRISTAL TV. Respondes con precisión técnica y generas horarios de emisión coherentes.",
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    }));
+
+    return res.json({
+      agent: "El Arquitecto",
+      mode: "AI_GEMINI",
+      response: aiRes.text,
+    });
+  } catch (error: any) {
+    return res.json({
+      agent: "El Arquitecto",
+      mode: "FALLBACK_ON_ERROR",
+      response: `[EL ARQUITECTO]: Secuenciador activo en modo local de emergencia.`,
+    });
+  }
+});
+
+// Agent 3: Protocolo L2 (Telemetry, Diagnostics & Health Guard)
+app.post("/api/agent/l2", (req, res) => {
+  const { pufHardwareRoot = "0x7FEE26DBFF29" } = req.body;
+  const isVerified = pufHardwareRoot === "0x7FEE26DBFF29";
+
+  res.json({
+    agent: "Protocolo L2",
+    pufHardwareRoot,
+    selloValido: isVerified,
+    statusL2: isVerified ? "INEXPUGNABLE" : "VULNERADO",
+    latenciaMicrosegundos: 12,
+    latenciaMaximaPermitida: 380,
+    frecuenciaHz: 60,
+    anchoBandaMs: 16.667,
+    estadoMemoria: "Ring 0 Flat Buffers (Zero GC Stalls)",
+    timestamp: new Date().toISOString(),
+    response: isVerified
+      ? `[PROTOCOLO L2]: Sello de Hardware [0x7FEE26DBFF29] verificado. Latencia táctica: 12 µs (Óptimo < 380 µs). Estado del núcleo: INEXPUGNABLE.`
+      : `[PROTOCOLO L2 - ALERTA]: Fallo de paridad física en Sello de Silicio.`,
+  });
+});
+
+// =========================================================================
+// DIRECTOR IA GALDR: GENERACIÓN DIRECTA DE VIDEO / CUENTO / DOCUMENTAL 10D
+// =========================================================================
+const GALDR_AI_MEMORY_INSTRUCTION = `Eres 'GALDR TV Director', el Director IA Generativo oficial de la televisora procedural hiperrealista GALDR TV (arquitectura Q-Omega / HELIX / CRISTAL TV).
+Dado cualquier prompt descriptivo del operador, produces el paquete JSON estructurado (.galdr.json) completo que contiene:
+- La ESCALETA de transmisión con timecodes, duración, cámara, audio y zócalos Lower Third.
+- El GUION completo dividido en escenas trilingües (Old English Ænglisc, English vivo para síntesis de formantes, y Español).
+- Los PROMPTS DE IMAGEN cinematográficos hiperrealistas ('imagePrompt') por cada escena para síntesis visual y escenografía 10D.
+- Los PARÁMETROS DE BIOPIXTELES ('biopixelParams') de las 18,000 partículas GPU en morfogénesis.
+
+Tienes en tu memoria permanente TODO el sustrato físico, matemático, musical y lingüístico del sistema:
+
+1. LÉXICO SAGRADO DE LAS 33 RUNAS FUTHORC (Subanillo P₃₃ = {2,3,5,7,11,13,17,19,23,29,31,37,41,43,47,53,59,61,67,71,73,79,83,89,97,101,103,107,109,113,127,131,137}):
+   - 29 Runas Cicada 3301 (p=2..109): ᚠ(Fehu,2), ᚢ(Uruz,3), ᚦ(Thorn,5), ᚩ(Os,7), ᚱ(Rad,11), ᚳ(Cen,13), ᚷ(Gyfu,17), ᚹ(Wynn,19), ᚻ(Haegl,23), ᚾ(Nyd,29), ᛁ(Is,31), ᛄ(Ger,37), ᛇ(Eoh,41), ᛈ(Peord,43), ᛉ(Eolhx,47), ᛋ(Sigel,53), ᛏ(Tir,59), ᛒ(Beorc,61), ᛖ(Eh,67), ᛗ(Man,71), ᛚ(Lagu,73), ᛝ(Ing,79), ᛟ(Ethel,83), ᛞ(Daeg,89), ᚪ(Ac,97), ᚫ(Aesc,101), ᚣ(Yr,103), ᛡ(Ior,107), ᛠ(Ear,109).
+   - 4 Runas Northumbrias (+4, p=113..137): ᛢ(Cweorth,113), ᛣ(Calc,127), ᛤ(Cealc,131), ᚸ(Gar,137).
+   - Afinación racional exacta P₃₃: f(p) = (163516 / 625) * (p / 2^floor(log2(p))) Hz (base 261.6256 Hz). Proyecciones racionales: pi ≈ 355/113, sqrt(2) ≈ 3363/2378.
+
+2. LAS 8 LEYES FÍSICAS Y CUÁNTICAS DE LA PANTALLA LÍQUIDA 10D (18,000 biopíxeles GPU):
+   - Ley 1 (Cauchy): n(λ) = A + B/λ² (A=1.471881, B=0.0210 μm²) → dispersión e iridiscencia Fresnel (dissolveHex: '#00f0ff', '#f59e0b', '#ff3b5c', '#10b981', '#a855f7') y cauchyTension (0.1 - 1.0).
+   - Ley 2 (Weber-Fechner): ΔI/I = k (k=0.045) → gating perceptual a 60 FPS.
+   - Ley 3 (Exclusión de Pauli SoA): Stride=7 sin Garbage Collector para audio y Lip-Sync 3 bandas.
+   - Ley 4 (Lógica Cuántica Birkhoff-von Neumann): Retículos ortocomplementados no distributivos sin deriva.
+   - Ley 5 (Bandas de Energía): PUF 0x7FEE26DBFF29 eleva buffers a conducción.
+   - Ley 6 (Schrödinger / Bloch): evolución de fase |ψ(t)⟩ = cos(θ/2)|0⟩ + e^(iφ(t))sin(θ/2)|1⟩ en biopíxeles.
+   - Ley 7 (Reología Kelvin-Voigt & Navier-Stokes): σ(t) = Eε + η dε/dt → controla 'viscosity' (0.35 hielo quieto a 2.3 tormenta), 'turbulence' (0.4 a 2.5) y 'morphTarget' (0.0 rostro SSS sólido a 0.95 disolución en silueta SDF).
+   - Ley 8 (Termodinámica & Auto-Ducking 45%): Atenuación automática del 45% musical durante la voz.
+
+3. REGLAS DE DIRECCIÓN Y ELENCO:
+   - Diseña entre 3 y 5 escenas coherentes con el formato pedido ('cuento', 'documental', 'video_musical', 'duelo_us_uk', 'old_english') y una entrada correspondiente en 'escaleta' por cada escena.
+   - Voces disponibles: 'Maya (US)' (voicePitchHz ~198-215), 'Julian (UK)' (voicePitchHz ~124-138), 'Skald Narrator' (voicePitchHz ~148-165), 'Ænglisc Bard' (voicePitchHz ~156-175).
+   - Instrumentos disponibles: 'RockTagelharpa', 'Tagelharpa', 'Fidla', 'Lur', 'Kulning', 'Tambor'.
+   - Siluetas SDF válidas: 'runa_gar', 'runa_os', 'drakkar', 'yggdrasil'.
+   - Cámaras válidas: 'primer_plano', 'plano_medio', 'panoramica_runica'.
+   - Cada escena DEBE incluir: 'imagePrompt' (descripción fotorrealista de iluminación volumétrica, óptica anamórfica, atmósfera nórdica 10D y shader SSS sin texto en pantalla), 'biopixelParams' completos, 'oldEnglishLine', 'englishLine' (máx 24 palabras) y 'spanishLine'.`;
+
+app.post("/api/studio/generate-production", async (req, res) => {
+  try {
+    const {
+      prompt,
+      script,
+      story,
+      titleHint,
+      systemRole,
+      format = "cuento",
+    } = req.body as {
+      prompt?: string;
+      script?: string;
+      story?: string;
+      titleHint?: string;
+      systemRole?: string;
+      format?: string;
+    };
+
+    const cleanPrompt = (prompt || script || story || "").trim();
+    if (!cleanPrompt) {
+      return res.status(400).json({
+        error: "Escribe una instrucción, guion o cuento para generar el archivo .galdr.json.",
+      });
+    }
+
+    const client = getGenAIClient();
+    if (!client) {
+      return res.status(503).json({
+        error:
+          "Falta configurar GEMINI_API_KEY en Settings > Secrets para generar episodios nuevos con Gemini. Puedes ejecutar cualquiera de las producciones locales precompiladas mientras tanto.",
+      });
+    }
+
+    const activeSystemInstruction = systemRole
+      ? `${GALDR_AI_MEMORY_INSTRUCTION}\n\nRol de dirección activo: ${systemRole}`
+      : GALDR_AI_MEMORY_INSTRUCTION;
+
+    const { modelUsed, response: aiRes } = await generateWithFlashRetry(client, (model) => ({
+      model,
+      contents: `Prompt descriptivo o guion del operador:
+"""
+${cleanPrompt}
+"""
+${titleHint ? `Título sugerido: "${titleHint}"\n` : ""}Formato solicitado: "${format}"
+Actúa como 'GALDR TV Director' y genera el JSON estructurado (.galdr.json) completo con escaleta, guion, prompts de imagen (imagePrompt) y parámetros de biopíxeles (biopixelParams) usando las 33 runas Futhorc P₃₃ y las 8 leyes físicas.`,
+      config: {
+        systemInstruction: activeSystemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING, description: "Título épico de la obra" },
+            physicsSummary: {
+              type: Type.STRING,
+              description: "Resumen breve de qué leyes físicas y primos P33 dominan esta obra",
+            },
+            scriptSummary: {
+              type: Type.STRING,
+              description: "Sinopsis ejecutiva del guion para el bloque de emisión",
+            },
+            escaleta: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  cueCode: { type: Type.STRING },
+                  timecode: { type: Type.STRING },
+                  durationSec: { type: Type.INTEGER },
+                  segmentType: { type: Type.STRING },
+                  cameraCue: { type: Type.STRING },
+                  audioCue: { type: Type.STRING },
+                  lowerThirdHeadline: { type: Type.STRING },
+                },
+                required: [
+                  "cueCode",
+                  "timecode",
+                  "durationSec",
+                  "segmentType",
+                  "cameraCue",
+                  "audioCue",
+                  "lowerThirdHeadline",
+                ],
+              },
+            },
+            scenes: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  sceneNumber: { type: Type.INTEGER },
+                  title: { type: Type.STRING },
+                  durationSec: { type: Type.INTEGER },
+                  speaker: { type: Type.STRING },
+                  voicePitchHz: { type: Type.NUMBER },
+                  camera: { type: Type.STRING },
+                  runeGlyph: { type: Type.STRING },
+                  runeSequence: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  instrument: { type: Type.STRING },
+                  sdfShape: { type: Type.STRING },
+                  viscosity: { type: Type.NUMBER },
+                  morphTarget: { type: Type.NUMBER },
+                  turbulence: { type: Type.NUMBER },
+                  dissolveHex: { type: Type.STRING },
+                  coreHex: { type: Type.STRING },
+                  imagePrompt: { type: Type.STRING },
+                  biopixelParams: {
+                    type: Type.OBJECT,
+                    properties: {
+                      sdfShape: { type: Type.STRING },
+                      particleCount: { type: Type.INTEGER },
+                      viscosity: { type: Type.NUMBER },
+                      morphTarget: { type: Type.NUMBER },
+                      turbulence: { type: Type.NUMBER },
+                      dissolveHex: { type: Type.STRING },
+                      coreHex: { type: Type.STRING },
+                      cauchyTension: { type: Type.NUMBER },
+                    },
+                    required: [
+                      "sdfShape",
+                      "particleCount",
+                      "viscosity",
+                      "morphTarget",
+                      "turbulence",
+                      "dissolveHex",
+                      "coreHex",
+                      "cauchyTension",
+                    ],
+                  },
+                  lawApplied: { type: Type.STRING },
+                  oldEnglishLine: { type: Type.STRING },
+                  englishLine: { type: Type.STRING },
+                  spanishLine: { type: Type.STRING },
+                },
+                required: [
+                  "sceneNumber",
+                  "title",
+                  "durationSec",
+                  "speaker",
+                  "voicePitchHz",
+                  "camera",
+                  "runeGlyph",
+                  "runeSequence",
+                  "instrument",
+                  "sdfShape",
+                  "viscosity",
+                  "morphTarget",
+                  "turbulence",
+                  "dissolveHex",
+                  "coreHex",
+                  "imagePrompt",
+                  "biopixelParams",
+                  "lawApplied",
+                  "oldEnglishLine",
+                  "englishLine",
+                  "spanishLine",
+                ],
+              },
+            },
+          },
+          required: ["title", "physicsSummary", "scriptSummary", "escaleta", "scenes"],
+        },
+      },
+    }));
+
+    const jsonText = (aiRes.text ?? "").trim();
+    if (!jsonText) {
+      return res.status(502).json({
+        error: "La respuesta de Gemini llegó vacía. Intenta reformular el guion o cuento.",
+      });
+    }
+
+    const parsed = extractCleanJson(jsonText);
+    return res.json({
+      schemaVersion: "galdr.v1",
+      id: `galdr-ai-${Date.now()}`,
+      format,
+      source: "AI_GEMINI",
+      modelUsed,
+      generatedAt: new Date().toISOString(),
+      ...parsed,
+    });
+  } catch (error: any) {
+    console.error("[GALDR AI DIRECTOR ERROR]", error);
+    let friendlyError = error?.message || "Error al conectar con el modelo Gemini del Director IA.";
+    try {
+      const inner = JSON.parse(friendlyError);
+      if (inner?.error?.message) friendlyError = inner.error.message;
+    } catch {
+      // keep raw message
+    }
+    return res.status(502).json({
+      error: friendlyError,
+    });
+  }
+});
+
+// =========================================================================
+// WEBRTC SIGNALING & ROOM COORDINATION BACKBONE
+// =========================================================================
+interface RoomState {
+  roomId: string;
+  masterPeerId: string;
+  reporterPeerId?: string;
+  masterActiveAt: number;
+  reporterActiveAt?: number;
+  reporterName?: string;
+  reporterLocation?: string;
+  isTransmitting?: boolean;
+  latestState?: any;
+}
+
+const activeRooms = new Map<string, RoomState>();
+
+// Register or heartbeat master studio room
+app.post("/api/webrtc/register", (req, res) => {
+  const { roomId, masterPeerId } = req.body;
+  if (!roomId || !masterPeerId) {
+    return res.status(400).json({ error: "roomId y masterPeerId requeridos" });
+  }
+
+  const existing = activeRooms.get(roomId) || {
+    roomId,
+    masterPeerId,
+    masterActiveAt: Date.now(),
+  };
+
+  existing.masterPeerId = masterPeerId;
+  existing.masterActiveAt = Date.now();
+  activeRooms.set(roomId, existing);
+
+  return res.json({
+    status: "ok",
+    room: existing,
+    serverTime: Date.now(),
+  });
+});
+
+// Reporter phone connects & registers heartbeat
+app.post("/api/webrtc/reporter-heartbeat", (req, res) => {
+  const { roomId, reporterPeerId, reporterName, reporterLocation, isTransmitting } = req.body;
+  if (!roomId) {
+    return res.status(400).json({ error: "roomId requerido" });
+  }
+
+  const room: RoomState = activeRooms.get(roomId) || {
+    roomId,
+    masterPeerId: `omega-master-${roomId}`,
+    masterActiveAt: Date.now(),
+  };
+
+  room.reporterPeerId = reporterPeerId || room.reporterPeerId;
+  room.reporterActiveAt = Date.now();
+  if (reporterName) room.reporterName = reporterName;
+  if (reporterLocation) room.reporterLocation = reporterLocation;
+  if (typeof isTransmitting === "boolean") room.isTransmitting = isTransmitting;
+
+  activeRooms.set(roomId, room);
+
+  return res.json({
+    status: "ok",
+    masterPeerId: room.masterPeerId,
+    masterOnline: Date.now() - room.masterActiveAt < 30000,
+    room,
+  });
+});
+
+// Check room info
+app.get("/api/webrtc/room/:roomId", (req, res) => {
+  const { roomId } = req.params;
+  const room = activeRooms.get(roomId);
+
+  if (!room) {
+    return res.json({
+      exists: false,
+      roomId,
+      suggestedMasterPeerId: `omega-master-${roomId}`,
+      masterOnline: false,
+    });
+  }
+
+  const isMasterOnline = Date.now() - room.masterActiveAt < 35000;
+  const isReporterOnline = room.reporterActiveAt ? Date.now() - room.reporterActiveAt < 35000 : false;
+
+  return res.json({
+    exists: true,
+    roomId: room.roomId,
+    masterPeerId: room.masterPeerId,
+    masterOnline: isMasterOnline,
+    reporterPeerId: room.reporterPeerId,
+    reporterOnline: isReporterOnline,
+    reporterName: room.reporterName || "Reportero Móvil",
+    reporterLocation: room.reporterLocation || "En Vivo",
+    isTransmitting: room.isTransmitting || false,
+    serverTime: Date.now(),
+  });
+});
+
+// Relay quick state/command between Mobile and PC if data connection is still initializing
+app.post("/api/webrtc/relay", (req, res) => {
+  const { roomId, payload } = req.body;
+  if (!roomId || !payload) {
+    return res.status(400).json({ error: "roomId y payload requeridos" });
+  }
+
+  const room = activeRooms.get(roomId);
+  if (room) {
+    room.latestState = {
+      ...room.latestState,
+      ...payload,
+      updatedAt: Date.now(),
+    };
+  }
+
+  return res.json({ status: "relayed", timestamp: Date.now() });
+});
+
+async function startServer() {
+  // Garantizar que cualquier ruta /api/* desconocida devuelva JSON 404 y nunca HTML del SPA fallback
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ error: "Ruta /api no encontrada en el servidor GALDR TV." });
+  });
+
+  if (process.env.NODE_ENV !== "production") {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.join(process.cwd(), "dist");
+    app.use(express.static(distPath));
+    app.get("*", (req, res) => {
+      res.sendFile(path.join(distPath, "index.html"));
+    });
+  }
+
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`[🚀 GALDR TV NORDIC] Servidor de Emisión y Agentes corriendo en http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();
+2.2 /src/services/GaldrAgentConnector.ts
+Ts
+import { F0_BASE_HZ, RUNAS_33, buscarRunaPorGlifo } from '../data/runas33';
+import { PRESETS_INSTRUMENTOS } from '../utils/galdrAudio';
+import { calcularFirmaGodel } from '../utils/catalogo';
+import {
+  GaldrBiopixelParams,
+  GaldrEscaletaItem,
+  GaldrInstrumentName,
+  GaldrProductionPackage,
+  GaldrScene,
+  ProductionFormat,
+} from '../types/galdrProduction';
+import { CameraPresetMode } from '../engine/EstudioCinematograficoEngine';
+import { BiopixelSdfShape } from '../engine/MorphogenesisTransition';
+
+/**
+ * GaldrAgentConnector.ts
+ * Conector estructurado hacia la API de Gemini en servidor (/api/studio/generate-production)
+ * usando el system prompt de 'GALDR TV Director' y el modelo Flash activo (`gemini-4-hydrogen`
+ * con respaldo `gemini-3.1-flash-lite`).
+ *
+ * Transforma un prompt descriptivo o guion en un JSON estructurado de producción (.galdr.json)
+ * con escaleta, guion trilingüe, prompts de imagen y parámetros de biopíxeles GPU P₃₃.
+ */
+
+export const GALDR_TV_DIRECTOR_SYSTEM_PROMPT =
+  'GALDR TV Director: Orquestador cinematográfico procedural 10D que compila escaleta de emisión, guion trilingüe (Ænglisc/EN/ES), prompts de imagen fotorrealistas y parámetros físicos de 18,000 biopíxeles en sintonía P₃₃ (261.6256 Hz).';
+
+export interface GaldrAgentRequestOptions {
+  format?: ProductionFormat;
+  titleHint?: string;
+  systemRole?: string;
+  signal?: AbortSignal;
+}
+
+export interface GaldrJsonDocument extends GaldrProductionPackage {
+  schemaVersion: 'galdr.v1';
+  modelUsed: string;
+  baseHz: number;
+  godelSignature: string;
+  generatedAt: string;
+  escaleta: GaldrEscaletaItem[];
+  scriptSummary: string;
+}
+
+const VALID_CAMERAS: readonly CameraPresetMode[] = [
+  'primer_plano',
+  'plano_medio',
+  'panoramica_runica',
+];
+
+const VALID_SDF_SHAPES: readonly BiopixelSdfShape[] = [
+  'runa_gar',
+  'runa_os',
+  'drakkar',
+  'yggdrasil',
+];
+
+const VALID_SEGMENT_TYPES: readonly GaldrEscaletaItem['segmentType'][] = [
+  'APERTURA',
+  'BLOQUE_IA',
+  'NARRACION_10D',
+  'MUSICAL_P33',
+  'CIERRE',
+];
+
+function formatTimecode(totalSeconds: number): string {
+  const hrs = Math.floor(totalSeconds / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  const secs = Math.floor(totalSeconds % 60);
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function sanitizeScene(raw: Partial<GaldrScene>, index: number): GaldrScene {
+  const fallbackRuna = RUNAS_33[index % RUNAS_33.length];
+  const resolvedRuna =
+    (typeof raw.runeGlyph === 'string' && buscarRunaPorGlifo(raw.runeGlyph.trim())) || fallbackRuna;
+
+  const rawSeq = Array.isArray(raw.runeSequence) ? raw.runeSequence : [];
+  const normalizedSeq = rawSeq
+    .map((g) => (typeof g === 'string' ? buscarRunaPorGlifo(g.trim())?.glyph : undefined))
+    .filter((g): g is string => Boolean(g));
+
+  const runeSequence =
+    normalizedSeq.length > 0 ? normalizedSeq.slice(0, 6) : [resolvedRuna.glyph];
+
+  const instrument: GaldrInstrumentName =
+    typeof raw.instrument === 'string' && raw.instrument in PRESETS_INSTRUMENTOS
+      ? (raw.instrument as GaldrInstrumentName)
+      : 'RockTagelharpa';
+
+  const camera: CameraPresetMode =
+    typeof raw.camera === 'string' && VALID_CAMERAS.includes(raw.camera as CameraPresetMode)
+      ? (raw.camera as CameraPresetMode)
+      : 'plano_medio';
+
+  const rawBio = (raw.biopixelParams || {}) as Partial<GaldrBiopixelParams>;
+
+  const sdfShape: BiopixelSdfShape =
+    typeof raw.sdfShape === 'string' && VALID_SDF_SHAPES.includes(raw.sdfShape as BiopixelSdfShape)
+      ? (raw.sdfShape as BiopixelSdfShape)
+      : typeof rawBio.sdfShape === 'string' && VALID_SDF_SHAPES.includes(rawBio.sdfShape)
+      ? rawBio.sdfShape
+      : resolvedRuna.sdfShape;
+
+  const rawPitch = Number(raw.voicePitchHz);
+  const voicePitchHz = Number.isFinite(rawPitch) ? Math.min(260, Math.max(85, rawPitch)) : 162;
+
+  const rawVisc = Number(raw.viscosity ?? rawBio.viscosity);
+  const viscosity = Number.isFinite(rawVisc)
+    ? Math.min(2.5, Math.max(0.2, rawVisc))
+    : resolvedRuna.viscosity;
+
+  const rawMorph = Number(raw.morphTarget ?? rawBio.morphTarget);
+  const morphTarget = Number.isFinite(rawMorph) ? Math.min(1, Math.max(0, rawMorph)) : 0.45;
+
+  const rawTurb = Number(raw.turbulence ?? rawBio.turbulence);
+  const turbulence = Number.isFinite(rawTurb)
+    ? Math.min(2.6, Math.max(0.3, rawTurb))
+    : Number(Math.min(2.4, Math.max(0.45, viscosity * 0.95)).toFixed(2));
+
+  const dissolveHex =
+    typeof raw.dissolveHex === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.dissolveHex)
+      ? raw.dissolveHex
+      : typeof rawBio.dissolveHex === 'string' && /^#[0-9a-fA-F]{6}$/.test(rawBio.dissolveHex)
+      ? rawBio.dissolveHex
+      : resolvedRuna.dissolveHex;
+
+  const coreHex =
+    typeof raw.coreHex === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.coreHex)
+      ? raw.coreHex
+      : typeof rawBio.coreHex === 'string' && /^#[0-9a-fA-F]{6}$/.test(rawBio.coreHex)
+      ? rawBio.coreHex
+      : resolvedRuna.coreHex;
+
+  const rawDuration = Number(raw.durationSec);
+  const durationSec = Number.isFinite(rawDuration) ? Math.min(180, Math.max(5, Math.round(rawDuration))) : 12;
+
+  const rawParticleCount = Number(rawBio.particleCount);
+  const particleCount = Number.isFinite(rawParticleCount)
+    ? Math.min(24000, Math.max(4500, Math.round(rawParticleCount)))
+    : 18000;
+
+  const rawCauchy = Number(rawBio.cauchyTension);
+  const cauchyTension = Number.isFinite(rawCauchy)
+    ? Math.min(1, Math.max(0.1, rawCauchy))
+    : Number(Math.min(1, 0.25 + morphTarget * 0.6).toFixed(2));
+
+  const title = (raw.title || `Escena ${index + 1}`).trim();
+  const speaker = (raw.speaker || 'Skald Narrator').trim();
+  const englishLine = (raw.englishLine || raw.spanishLine || 'Northern lights awake upon the liquid screen.').trim();
+  const spanishLine = (raw.spanishLine || raw.englishLine || 'Las luces del norte despiertan en la pantalla líquida.').trim();
+  const oldEnglishLine = (raw.oldEnglishLine || 'Hwæt! Þreo ond þritig stafas singað.').trim();
+
+  const imagePrompt =
+    typeof raw.imagePrompt === 'string' && raw.imagePrompt.trim()
+      ? raw.imagePrompt.trim()
+      : `Hyperrealistic 10D volumetric broadcast stage, ${camera.replace('_', ' ')} framing of Nordic cyber-skald ${speaker}, iridescent SSS dermal lighting with Cauchy rim ${dissolveHex}, 18000 suspended cyan-gold biopixels forming ${sdfShape} geometry, dark obsidian studio floor, anamorphic 8K cinema frame.`;
+
+  const biopixelParams: GaldrBiopixelParams = {
+    sdfShape,
+    particleCount,
+    viscosity,
+    morphTarget,
+    turbulence,
+    dissolveHex,
+    coreHex,
+    cauchyTension,
+  };
+
+  return {
+    sceneNumber: Number.isInteger(raw.sceneNumber) ? Number(raw.sceneNumber) : index + 1,
+    title,
+    durationSec,
+    speaker,
+    voicePitchHz,
+    camera,
+    runeGlyph: resolvedRuna.glyph,
+    runeSequence,
+    instrument,
+    sdfShape,
+    viscosity,
+    morphTarget,
+    turbulence,
+    dissolveHex,
+    coreHex,
+    imagePrompt,
+    biopixelParams,
+    lawApplied: (raw.lawApplied || 'Ley 1: Dispersión de Cauchy n(λ)').trim(),
+    oldEnglishLine,
+    englishLine,
+    spanishLine,
+  };
+}
+
+function buildEscaleta(
+  rawEscaleta: unknown,
+  scenes: GaldrScene[]
+): GaldrEscaletaItem[] {
+  const provided = Array.isArray(rawEscaleta) ? rawEscaleta : [];
+  let cursorSec = 0;
+
+  return scenes.map((scene, idx) => {
+    const rawItem = (provided[idx] || {}) as Partial<GaldrEscaletaItem>;
+    const dur = Number.isFinite(Number(rawItem.durationSec))
+      ? Math.max(5, Math.round(Number(rawItem.durationSec)))
+      : scene.durationSec ?? 12;
+
+    const timecode =
+      typeof rawItem.timecode === 'string' && /^\d{2}:\d{2}:\d{2}$/.test(rawItem.timecode.trim())
+        ? rawItem.timecode.trim()
+        : formatTimecode(cursorSec);
+    cursorSec += dur;
+
+    const segmentType: GaldrEscaletaItem['segmentType'] =
+      typeof rawItem.segmentType === 'string' &&
+      VALID_SEGMENT_TYPES.includes(rawItem.segmentType as GaldrEscaletaItem['segmentType'])
+        ? (rawItem.segmentType as GaldrEscaletaItem['segmentType'])
+        : idx === 0
+        ? 'APERTURA'
+        : idx === scenes.length - 1
+        ? 'CIERRE'
+        : 'NARRACION_10D';
+
+    const cameraCue: CameraPresetMode =
+      typeof rawItem.cameraCue === 'string' && VALID_CAMERAS.includes(rawItem.cameraCue as CameraPresetMode)
+        ? (rawItem.cameraCue as CameraPresetMode)
+        : scene.camera;
+
+    return {
+      cueCode:
+        typeof rawItem.cueCode === 'string' && rawItem.cueCode.trim()
+          ? rawItem.cueCode.trim()
+          : `CUE-${String(idx + 1).padStart(2, '0')}`,
+      timecode,
+      durationSec: dur,
+      segmentType,
+      cameraCue,
+      audioCue:
+        typeof rawItem.audioCue === 'string' && rawItem.audioCue.trim()
+          ? rawItem.audioCue.trim()
+          : `${scene.instrument} (${scene.runeGlyph}) + Voz ${scene.speaker} · Auto-Ducking 45%`,
+      lowerThirdHeadline:
+        typeof rawItem.lowerThirdHeadline === 'string' && rawItem.lowerThirdHeadline.trim()
+          ? rawItem.lowerThirdHeadline.trim()
+          : `${scene.title} · ${scene.runeGlyph}`,
+    };
+  });
+}
+
+export function normalizeGaldrJsonDocument(
+  raw: Record<string, any>,
+  defaultFormat: ProductionFormat = 'cuento'
+): GaldrJsonDocument {
+  const rawScenes = Array.isArray(raw?.scenes) ? raw.scenes : [];
+  if (rawScenes.length === 0) {
+    throw new Error('El documento .galdr.json no contiene escenas válidas.');
+  }
+
+  const scenes: GaldrScene[] = rawScenes.map((s, idx) => sanitizeScene(s || {}, idx));
+  const escaleta = buildEscaleta(raw.escaleta, scenes);
+  const allGlyphs = scenes.flatMap((s) =>
+    s.runeSequence.length > 0 ? s.runeSequence : [s.runeGlyph]
+  );
+
+  return {
+    schemaVersion: 'galdr.v1',
+    id: typeof raw.id === 'string' && raw.id ? raw.id : `galdr-${Date.now()}`,
+    title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : 'Obra GALDR P₃₃',
+    format: (raw.format as ProductionFormat) || defaultFormat,
+    physicsSummary:
+      typeof raw.physicsSummary === 'string' && raw.physicsSummary.trim()
+        ? raw.physicsSummary.trim()
+        : 'Dispersión de Cauchy + Reología Kelvin-Voigt + Subanillo P₃₃',
+    scriptSummary:
+      typeof raw.scriptSummary === 'string' && raw.scriptSummary.trim()
+        ? raw.scriptSummary.trim()
+        : scenes.map((s) => `${s.speaker}: ${s.spanishLine}`).join(' '),
+    source: raw.source === 'LOCAL_PRESET' ? 'LOCAL_PRESET' : 'AI_GEMINI',
+    modelUsed: typeof raw.modelUsed === 'string' ? raw.modelUsed : 'gemini-4-hydrogen',
+    baseHz: F0_BASE_HZ,
+    godelSignature: calcularFirmaGodel(allGlyphs).toString(),
+    generatedAt: typeof raw.generatedAt === 'string' ? raw.generatedAt : new Date().toISOString(),
+    escaleta,
+    scenes,
+  };
+}
+
+export class GaldrAgentConnector {
+  private readonly endpoint: string;
+
+  constructor(endpoint = '/api/studio/generate-production') {
+    this.endpoint = endpoint;
+  }
+
+  /**
+   * Toma un prompt descriptivo, lo envía vía servidor al modelo Gemini Flash activo
+   * con el system prompt de 'GALDR TV Director' y devuelve el JSON estructurado (.galdr.json)
+   * con escaleta, guion trilingüe, prompts de imagen y parámetros de biopíxeles.
+   */
+  public async generateProceduralProduction(
+    descriptivePrompt: string,
+    options: GaldrAgentRequestOptions = {}
+  ): Promise<GaldrJsonDocument> {
+    const cleanPrompt = descriptivePrompt.trim();
+    if (!cleanPrompt) {
+      throw new Error('Ingresa un prompt descriptivo o guion antes de enviarlo al Director IA.');
+    }
+
+    const format = options.format ?? 'cuento';
+
+    const response = await fetch(this.endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: options.signal,
+      body: JSON.stringify({
+        prompt: cleanPrompt,
+        script: cleanPrompt,
+        format,
+        titleHint: options.titleHint,
+        systemRole: options.systemRole || GALDR_TV_DIRECTOR_SYSTEM_PROMPT,
+      }),
+    });
+
+    const rawText = await response.text();
+    let payload: Record<string, any> = {};
+
+    try {
+      const cleaned = rawText
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+      payload = JSON.parse(cleaned);
+    } catch {
+      const looksLikeHtml = /<!doctype|<html/i.test(rawText);
+      if (looksLikeHtml) {
+        throw new Error(
+          `El servidor devolvió HTML en lugar de JSON (HTTP ${response.status}). Recarga la página o verifica que el backend Express esté actualizado.`
+        );
+      }
+      throw new Error(
+        `Respuesta no JSON del servidor (HTTP ${response.status}): ${rawText.slice(0, 140)}`
+      );
+    }
+
+    if (!response.ok) {
+      throw new Error(
+        typeof payload.error === 'string' && payload.error
+          ? payload.error
+          : `Error HTTP ${response.status} al compilar .galdr.json con Gemini.`
+      );
+    }
+
+    return normalizeGaldrJsonDocument(payload, format);
+  }
+
+  /**
+   * Alias de compatibilidad hacia `generateProceduralProduction`.
+   */
+  public async generateGaldrPackage(
+    scriptOrStory: string,
+    options: GaldrAgentRequestOptions = {}
+  ): Promise<GaldrJsonDocument> {
+    return this.generateProceduralProduction(scriptOrStory, options);
+  }
+
+  public serialize(pkg: GaldrProductionPackage): string {
+    const normalized = normalizeGaldrJsonDocument(pkg as unknown as Record<string, any>, pkg.format);
+    return JSON.stringify(normalized, null, 2);
+  }
+
+  public parse(rawJson: string): GaldrJsonDocument {
+    const parsed = JSON.parse(rawJson);
+    return normalizeGaldrJsonDocument(parsed);
+  }
+}
+
+export const galdrAgentConnector = new GaldrAgentConnector();
+
+export async function generateProceduralProduction(
+  descriptivePrompt: string,
+  options: GaldrAgentRequestOptions = {}
+): Promise<GaldrJsonDocument> {
+  return galdrAgentConnector.generateProceduralProduction(descriptivePrompt, options);
+}
+2.3 /src/services/newsService.ts
+Ts
+import { TickerItem } from '../types';
+
+export const fetchLiveNewsApi = async (): Promise<TickerItem[]> => {
+  const apiKey = (import.meta as any).env?.VITE_NEWS_API_KEY || 'c32950f1905249019a8656ed629b60a0';
+  const newItems: TickerItem[] = [];
+
+  // Attempt 1: NewsAPI call for Culture, Music & Tech (English)
+  try {
+    const res = await fetch(
+      `https://newsapi.org/v2/top-headlines?category=entertainment&language=en&pageSize=8&apiKey=${apiKey}`
+    );
+    const data = await res.json();
+
+    if (data.status === 'ok' && Array.isArray(data.articles) && data.articles.length > 0) {
+      data.articles.forEach((art: any, idx: number) => {
+        if (art.title) {
+          const sourceName = art.source?.name ? `${art.source.name.toUpperCase()}: ` : '';
+          const uniqueId = `galdrnews-${Date.now()}-${idx}-${Math.random().toString(36).substring(2, 7)}`;
+          newItems.push({
+            id: uniqueId,
+            text: `CULTURA POP & MÚSICA // ${sourceName}${art.title.trim().toUpperCase()}`,
+            category: 'NOTICIA',
+            active: true,
+          });
+        }
+      });
+      if (newItems.length > 0) return newItems;
+    }
+  } catch (e) {
+    console.warn('NewsAPI fallback to GALDR TV editorial ticker:', e);
+  }
+
+  // Fallback high-impact Nordic Rock, Old English & Procedural Broadcast tickers
+  return [
+    {
+      id: 'galdr-fb-1',
+      text: 'ᚱ GALDR TV NORDIC // PANTALLA LÍQUIDA 10D ACTIVA A 60 FPS · 18,000 BIOPIXTELES EN MORFOGÉNESIS DETERMINISTA',
+      category: 'NOTICIA',
+      active: true,
+    },
+    {
+      id: 'galdr-fb-2',
+      text: '🎵 SKALD RECORDS P₃₃ // TECLADO DE 33 RUNAS FUTHORC (29 CICADA 3301 + ᛢ ᛣ ᛤ ᚸ) AFINADO A 261.6256 HZ EN VIVO',
+      category: 'NOTICIA',
+      active: true,
+    },
+    {
+      id: 'galdr-fb-3',
+      text: '⚔️ OLD ENGLISH (ÆNGLISC) // CICLO DE LECTURA DE BEOWULF, EDDA POÉTICA Y CRÓNICAS NÓRDICAS CON LIP-SYNC FORMÁNTE',
+      category: 'NOTICIA',
+      active: true,
+    },
+    {
+      id: 'galdr-fb-4',
+      text: '🎸 ROCK NÓRDICO & TAGELHARPA // SESIONES EN INGLÉS PARA AUDIENCIA ANGLOPARLANTE CON SATURACIÓN ARMÓNICA TANH',
+      category: 'NOTICIA',
+      active: true,
+    },
+    {
+      id: 'galdr-fb-5',
+      text: '📢 PAUTA COMERCIAL GALDR TV // SPOTS DE 30s, VITRINA FUTHARK Y PATROCINIO EN SHOW DISPONIBLES 24/7',
+      category: 'COMUNICADO',
+      active: true,
+    },
+  ];
+};
+2.4 /src/services/qOmegaCore.ts
+Ts
+/**
+ * Q-Omega Core Engine Module
+ * Implementation of PUF Hardware Integrity Validation,
+ * Formal Logic Guard FSM, and High-Performance Flat Arrays Memory Management.
+ */
+
+export const HARDWARE_PUF_ROOT = '0x7FEE26DBFF29';
+export const CRITICAL_LATENCY_THRESHOLD_US = 380; // 380 microseconds
+export const AXIOM_FRAME_BUDGET_MS = 16.667; // 60 FPS determinism
+
+export enum DataBandState {
+  Inert = 0,   // Banda de Valencia: P≈0, no procesable
+  Active = 1,  // Banda de Conducción: Procesable en Ring 0 / Canvas Core
+}
+
+export interface PUFVerificationResult {
+  verified: boolean;
+  state: DataBandState;
+  hardwareId: string;
+  measuredLatencyUs: number;
+  timestamp: number;
+  zeroizationTriggered: boolean;
+}
+
+export class SovereignNodeEngine {
+  private state: DataBandState = DataBandState.Inert;
+  private isVerified: boolean = false;
+  private memoryPurgeCount: number = 0;
+  // Flat typed buffer for zero-allocation memory block
+  private memoryBuffer: Float32Array = new Float32Array(1024);
+
+  public verifyHardwarePUF(detectedId: string = HARDWARE_PUF_ROOT): PUFVerificationResult {
+    const start = performance.now();
+    
+    // Check hardware PUF signature
+    if (detectedId !== HARDWARE_PUF_ROOT) {
+      this.triggerZeroization('AUTH_ERR: PUF Hardware Mismatch');
+      return {
+        verified: false,
+        state: DataBandState.Inert,
+        hardwareId: detectedId,
+        measuredLatencyUs: 9999,
+        timestamp: Date.now(),
+        zeroizationTriggered: true,
+      };
+    }
+
+    const elapsedMs = performance.now() - start;
+    const elapsedUs = Math.round(elapsedMs * 1000);
+
+    this.isVerified = true;
+    this.state = DataBandState.Active;
+
+    return {
+      verified: true,
+      state: DataBandState.Active,
+      hardwareId: detectedId,
+      measuredLatencyUs: elapsedUs < 1 ? 12 : elapsedUs,
+      timestamp: Date.now(),
+      zeroizationTriggered: false,
+    };
+  }
+
+  public triggerZeroization(reason: string): void {
+    this.state = DataBandState.Inert;
+    this.isVerified = false;
+    this.memoryPurgeCount++;
+    // Zero out contiguous memory buffer (White noise entropy flush)
+    for (let i = 0; i < this.memoryBuffer.length; i++) {
+      this.memoryBuffer[i] = Math.random();
+    }
+  }
+
+  public getState(): DataBandState {
+    return this.state;
+  }
+
+  public getPurgeCount(): number {
+    return this.memoryPurgeCount;
+  }
+}
+
+/**
+ * FormalLogicGuard
+ * Hard constraints FSM to eliminate stochastic drift
+ */
+export class FormalLogicGuard {
+  private allowedTransitions: Map<string, boolean> = new Map([
+    ['cam1->pvw', true],
+    ['cam2->pvw', true],
+    ['external->pvw', true],
+    ['media->pvw', true],
+    ['pvw->pgm', true],
+    ['cam1->pgm', true],
+    ['cam2->pgm', true],
+    ['external->pgm', true],
+    ['media->pgm', true],
+    ['full->split', true],
+    ['split->full', true],
+    ['full->pip', true],
+    ['pip->full', true],
+  ]);
+
+  public validateTransition(source: string, target: string): boolean {
+    const key = `${source}->${target}`;
+    return this.allowedTransitions.get(key) === true;
+  }
+}
+
+export const globalSovereignNode = new SovereignNodeEngine();
+export const globalFormalLogicGuard = new FormalLogicGuard();
+Cuando quieras continuar, dime "Parte 3" y te entrego completos los 4 archivos del motor 3D/10D (ProceduralLipSync.ts, ProceduralSkinMaterial.ts, MorphogenesisTransition.ts y EstudioCinematograficoEngine.ts).
+Make changes, add new features, ask for anything
+

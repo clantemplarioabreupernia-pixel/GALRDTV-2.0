@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+title: "HELIX: A Formally Verified Deterministic Procedural Multi-Target Language with Grammar-Constrained Decoding and Zero-GC Compilation"
+message: "If you use this software or its formal specifications in academic or industrial work, please cite it using the metadata below."
+type: software
+authors:
+  - name: "HELIX Contributors"
+version: 1.6.0
+date-released: 2026-12-06
+license: Apache-2.0
+keywords:
+  - programming-languages
+  - operational-semantics
+  - grammar-constrained-decoding
+  - abstract-interpretation
+  - smt-lib
+  - proof-carrying-code
+  - fixed-point-determinism
+  - zero-gc
+  - structure-of-arrays
+  - webgl2

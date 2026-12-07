@@ -1,0 +1,2483 @@
+Aquí tienes la PARTE 4 (11 archivos): el sustrato rúnico de 33 runas 
+, la matriz de canales curados, el perfil comercial del propietario, los sintetizadores Web Audio, el módem acústico FSK, la bóveda IndexedDB y el renderizador completo del lienzo broadcast.
+1/11 — src/data/runas33.ts
+Ts
+import { BiopixelSdfShape } from '../engine/MorphogenesisTransition';
+import { BiopixelCommand } from '../utils/AcousticCodeModem';
+
+/**
+ * runas33.ts
+ * Léxico completo de 33 Runas Futhorc para GALDR TV:
+ * - 29 Runas de Cicada 3301 (Gematria Primus, primos p = 2..109)
+ * - 4 Runas Northumbrias adicionales (ᛢ Cweorth p=113, ᛣ Calc p=127, ᛤ Cealc p=131, ᚸ Gar p=137)
+ * Afinación base determinista: f₀ = 163516 / 625 Hz = 261.6256 Hz (P₃₃)
+ */
+
+export const F0_BASE_HZ = 163516 / 625; // 261.6256 Hz
+
+export interface Runa {
+  index: number;
+  glyph: string;
+  nombre: string;
+  significado: string;
+  frecuenciaHz: number;
+  nota: string;
+  escala: string[];
+  fonema: string;
+  primo: number;
+  cicada29: boolean;
+  grupo: 'Cicada 29' | 'Futhorc +4';
+  dissolveHex: string;
+  coreHex: string;
+  sdfShape: BiopixelSdfShape;
+  viscosity: number;
+  fskCommand: BiopixelCommand;
+  f1: number;
+  f2: number;
+  f3: number;
+}
+
+const RATIO_BY_STEP: ReadonlyArray<{ ratio: number; nota: string; escala: string[] }> = [
+  { ratio: 1.0, nota: 'C4', escala: ['Do mayor', 'La menor'] },
+  { ratio: 16 / 15, nota: 'C#4', escala: ['Re menor', 'Mi menor'] },
+  { ratio: 9 / 8, nota: 'D4', escala: ['Re menor', 'Re mayor', 'Do mayor'] },
+  { ratio: 6 / 5, nota: 'D#4', escala: ['Do mayor', 'La menor'] },
+  { ratio: 5 / 4, nota: 'E4', escala: ['Do mayor', 'Mi menor', 'La menor'] },
+  { ratio: 4 / 3, nota: 'F4', escala: ['Re menor', 'Do mayor'] },
+  { ratio: 45 / 32, nota: 'F#4', escala: ['Re mayor', 'Mi menor'] },
+  { ratio: 3 / 2, nota: 'G4', escala: ['Do mayor', 'Mi menor', 'La menor'] },
+  { ratio: 8 / 5, nota: 'G#4', escala: ['La menor', 'Mi menor'] },
+  { ratio: 5 / 3, nota: 'A4', escala: ['La menor', 'Re menor', 'La mayor', 'Do mayor'] },
+  { ratio: 9 / 5, nota: 'A#4', escala: ['Re menor', 'Do mayor'] },
+  { ratio: 15 / 8, nota: 'B4', escala: ['Mi menor', 'La mayor', 'Do mayor'] },
+  { ratio: 2.0, nota: 'C5', escala: ['Do mayor', 'La menor'] },
+  { ratio: 9 / 4, nota: 'D5', escala: ['Re menor', 'Re mayor'] },
+  { ratio: 5 / 2, nota: 'E5', escala: ['La menor', 'Mi menor'] },
+  { ratio: 8 / 3, nota: 'F5', escala: ['Re menor', 'Do mayor'] },
+  { ratio: 3.0, nota: 'G5', escala: ['Do mayor', 'Mi menor'] },
+  { ratio: 10 / 3, nota: 'A5', escala: ['La menor', 'La mayor'] },
+];
+
+interface RunaSeed {
+  glyph: string;
+  nombre: string;
+  significado: string;
+  fonema: string;
+  primo: number;
+  cicada29: boolean;
+  stepIdx: number;
+  dissolveHex: string;
+  coreHex: string;
+  sdfShape: BiopixelSdfShape;
+  viscosity: number;
+  fskCommand: BiopixelCommand;
+  f1: number;
+  f2: number;
+  f3: number;
+}
+
+const SEEDS_33: ReadonlyArray<RunaSeed> = [
+  // === 29 RUNAS DE CICADA 3301 (GEMATRIA PRIMUS: p = 2 .. 109) ===
+  { glyph: 'ᚠ', nombre: 'Fehu', significado: 'Riqueza / Fuego vital', fonema: '/f/', primo: 2, cicada29: true, stepIdx: 0, dissolveHex: '#00f0ff', coreHex: '#38bdf8', sdfShape: 'runa_gar', viscosity: 0.95, fskCommand: BiopixelCommand.FORM_AVATAR, f1: 320, f2: 1200, f3: 2400 },
+  { glyph: 'ᚢ', nombre: 'Uruz', significado: 'Fuerza primordial / Uro', fonema: '/u/', primo: 3, cicada29: true, stepIdx: 2, dissolveHex: '#f59e0b', coreHex: '#fbbf24', sdfShape: 'drakkar', viscosity: 1.45, fskCommand: BiopixelCommand.ACTION_WALK, f1: 300, f2: 870, f3: 2240 },
+  { glyph: 'ᚦ', nombre: 'Thorn', significado: 'Espina / Defensa del trueno', fonema: '/θ/', primo: 5, cicada29: true, stepIdx: 3, dissolveHex: '#ff3b5c', coreHex: '#fb7185', sdfShape: 'runa_gar', viscosity: 2.05, fskCommand: BiopixelCommand.DISSOLVE_STORM, f1: 350, f2: 1400, f3: 2500 },
+  { glyph: 'ᚩ', nombre: 'Os', significado: 'Palabra / Canto del aliento', fonema: '/o/', primo: 7, cicada29: true, stepIdx: 4, dissolveHex: '#00f0ff', coreHex: '#63c7d6', sdfShape: 'runa_os', viscosity: 1.10, fskCommand: BiopixelCommand.ACTION_SPEAK_GLOW, f1: 500, f2: 700, f3: 2400 },
+  { glyph: 'ᚱ', nombre: 'Rad', significado: 'Viaje / Rueda del ritmo', fonema: '/r/', primo: 11, cicada29: true, stepIdx: 5, dissolveHex: '#ffd166', coreHex: '#f59e0b', sdfShape: 'drakkar', viscosity: 1.55, fskCommand: BiopixelCommand.ACTION_WALK, f1: 420, f2: 1300, f3: 1650 },
+  { glyph: 'ᚳ', nombre: 'Cen', significado: 'Antorcha / Llama creadora', fonema: '/k/', primo: 13, cicada29: true, stepIdx: 7, dissolveHex: '#f97316', coreHex: '#fbbf24', sdfShape: 'runa_gar', viscosity: 1.70, fskCommand: BiopixelCommand.FORM_RUNE_GAR, f1: 320, f2: 1500, f3: 2400 },
+  { glyph: 'ᚷ', nombre: 'Gyfu', significado: 'Don / Alianza armónica', fonema: '/g/', primo: 17, cicada29: true, stepIdx: 8, dissolveHex: '#10b981', coreHex: '#34d399', sdfShape: 'runa_os', viscosity: 1.05, fskCommand: BiopixelCommand.IDLE_LIQUID, f1: 300, f2: 1600, f3: 2300 },
+  { glyph: 'ᚹ', nombre: 'Wynn', significado: 'Alegría / Gloria solar', fonema: '/w/', primo: 19, cicada29: true, stepIdx: 9, dissolveHex: '#eab308', coreHex: '#fde047', sdfShape: 'runa_os', viscosity: 1.25, fskCommand: BiopixelCommand.ACTION_SPEAK_GLOW, f1: 310, f2: 750, f3: 2200 },
+  { glyph: 'ᚻ', nombre: 'Haegl', significado: 'Granizo / Pulso de cristal', fonema: '/h/', primo: 23, cicada29: true, stepIdx: 10, dissolveHex: '#38bdf8', coreHex: '#00f0ff', sdfShape: 'drakkar', viscosity: 1.95, fskCommand: BiopixelCommand.DISSOLVE_STORM, f1: 500, f2: 1500, f3: 2500 },
+  { glyph: 'ᚾ', nombre: 'Nyd', significado: 'Fricción / Fuego necesario', fonema: '/n/', primo: 29, cicada29: true, stepIdx: 11, dissolveHex: '#f43f5e', coreHex: '#fb923c', sdfShape: 'yggdrasil', viscosity: 1.80, fskCommand: BiopixelCommand.DISSOLVE_STORM, f1: 290, f2: 1350, f3: 2450 },
+  { glyph: 'ᛁ', nombre: 'Is', significado: 'Hielo / Quietud de espejo', fonema: '/i/', primo: 31, cicada29: true, stepIdx: 12, dissolveHex: '#00f0ff', coreHex: '#bae6fd', sdfShape: 'runa_os', viscosity: 0.45, fskCommand: BiopixelCommand.FORM_AVATAR, f1: 280, f2: 2250, f3: 2900 },
+  { glyph: 'ᛄ', nombre: 'Ger', significado: 'Cosecha / Ciclo anual', fonema: '/j/', primo: 37, cicada29: true, stepIdx: 4, dissolveHex: '#10b981', coreHex: '#86efac', sdfShape: 'yggdrasil', viscosity: 1.15, fskCommand: BiopixelCommand.IDLE_LIQUID, f1: 310, f2: 2100, f3: 2700 },
+  { glyph: 'ᛇ', nombre: 'Eoh', significado: 'Tejo / Eje del mundo', fonema: '/ç/', primo: 41, cicada29: true, stepIdx: 6, dissolveHex: '#22c55e', coreHex: '#4ade80', sdfShape: 'yggdrasil', viscosity: 1.35, fskCommand: BiopixelCommand.ACTION_WALK, f1: 420, f2: 1850, f3: 2550 },
+  { glyph: 'ᛈ', nombre: 'Peord', significado: 'Destino / Dado oculto', fonema: '/p/', primo: 43, cicada29: true, stepIdx: 7, dissolveHex: '#a855f7', coreHex: '#c084fc', sdfShape: 'runa_os', viscosity: 1.60, fskCommand: BiopixelCommand.ACTION_SPEAK_GLOW, f1: 300, f2: 1150, f3: 2300 },
+  { glyph: 'ᛉ', nombre: 'Eolhx', significado: 'Escudo / Protección boreal', fonema: '/ks/', primo: 47, cicada29: true, stepIdx: 9, dissolveHex: '#14b8a6', coreHex: '#5eead4', sdfShape: 'yggdrasil', viscosity: 1.10, fskCommand: BiopixelCommand.FORM_AVATAR, f1: 340, f2: 1600, f3: 2600 },
+  { glyph: 'ᛋ', nombre: 'Sigel', significado: 'Sol / Brillo de victoria', fonema: '/s/', primo: 53, cicada29: true, stepIdx: 12, dissolveHex: '#facc15', coreHex: '#fef08a', sdfShape: 'runa_os', viscosity: 1.40, fskCommand: BiopixelCommand.ACTION_SPEAK_GLOW, f1: 300, f2: 1600, f3: 2600 },
+  { glyph: 'ᛏ', nombre: 'Tir', significado: 'Honor / Lanza de justicia', fonema: '/t/', primo: 59, cicada29: true, stepIdx: 2, dissolveHex: '#ef4444', coreHex: '#fca5a5', sdfShape: 'runa_gar', viscosity: 1.90, fskCommand: BiopixelCommand.FORM_RUNE_GAR, f1: 310, f2: 1550, f3: 2500 },
+  { glyph: 'ᛒ', nombre: 'Beorc', significado: 'Abedul / Renacimiento', fonema: '/b/', primo: 61, cicada29: true, stepIdx: 5, dissolveHex: '#34d399', coreHex: '#a7f3d0', sdfShape: 'yggdrasil', viscosity: 1.00, fskCommand: BiopixelCommand.IDLE_LIQUID, f1: 290, f2: 1100, f3: 2250 },
+  { glyph: 'ᛖ', nombre: 'Eh', significado: 'Corcel / Impulso veloz', fonema: '/e/', primo: 67, cicada29: true, stepIdx: 13, dissolveHex: '#06b6d4', coreHex: '#67e8f9', sdfShape: 'drakkar', viscosity: 1.75, fskCommand: BiopixelCommand.ACTION_WALK, f1: 450, f2: 1900, f3: 2600 },
+  { glyph: 'ᛗ', nombre: 'Man', significado: 'Humanidad / Comunidad', fonema: '/m/', primo: 71, cicada29: true, stepIdx: 9, dissolveHex: '#38bdf8', coreHex: '#7dd3fc', sdfShape: 'runa_os', viscosity: 0.85, fskCommand: BiopixelCommand.FORM_AVATAR, f1: 280, f2: 900, f3: 2200 },
+  { glyph: 'ᛚ', nombre: 'Lagu', significado: 'Mar / Flujo líquido', fonema: '/l/', primo: 73, cicada29: true, stepIdx: 14, dissolveHex: '#00f0ff', coreHex: '#22d3ee', sdfShape: 'drakkar', viscosity: 2.20, fskCommand: BiopixelCommand.IDLE_LIQUID, f1: 380, f2: 1050, f3: 2650 },
+  { glyph: 'ᛝ', nombre: 'Ing', significado: 'Semilla / Origen vivo', fonema: '/ŋ/', primo: 79, cicada29: true, stepIdx: 15, dissolveHex: '#22c55e', coreHex: '#86efac', sdfShape: 'yggdrasil', viscosity: 1.25, fskCommand: BiopixelCommand.ACTION_SPEAK_GLOW, f1: 320, f2: 1100, f3: 2200 },
+  { glyph: 'ᛟ', nombre: 'Ethel', significado: 'Hogar / Herencia ancestral', fonema: '/ø/', primo: 83, cicada29: true, stepIdx: 0, dissolveHex: '#f59e0b', coreHex: '#fde68a', sdfShape: 'yggdrasil', viscosity: 0.90, fskCommand: BiopixelCommand.FORM_AVATAR, f1: 430, f2: 1550, f3: 2350 },
+  { glyph: 'ᛞ', nombre: 'Daeg', significado: 'Día / Claridad del alba', fonema: '/d/', primo: 89, cicada29: true, stepIdx: 16, dissolveHex: '#fbbf24', coreHex: '#fef3c7', sdfShape: 'runa_os', viscosity: 1.15, fskCommand: BiopixelCommand.ACTION_SPEAK_GLOW, f1: 310, f2: 1500, f3: 2450 },
+  { glyph: 'ᚪ', nombre: 'Ac', significado: 'Roble / Casco del drakkar', fonema: '/ɑ/', primo: 97, cicada29: true, stepIdx: 7, dissolveHex: '#84cc16', coreHex: '#bef264', sdfShape: 'yggdrasil', viscosity: 1.35, fskCommand: BiopixelCommand.ACTION_WALK, f1: 710, f2: 1100, f3: 2540 },
+  { glyph: 'ᚫ', nombre: 'Aesc', significado: 'Fresno / Asta de lanza', fonema: '/æ/', primo: 101, cicada29: true, stepIdx: 4, dissolveHex: '#fb7185', coreHex: '#fda4af', sdfShape: 'runa_gar', viscosity: 1.60, fskCommand: BiopixelCommand.FORM_RUNE_GAR, f1: 660, f2: 1720, f3: 2410 },
+  { glyph: 'ᚣ', nombre: 'Yr', significado: 'Arco / Tensión armónica', fonema: '/y/', primo: 103, cicada29: true, stepIdx: 17, dissolveHex: '#f43f5e', coreHex: '#00f0ff', sdfShape: 'runa_gar', viscosity: 1.85, fskCommand: BiopixelCommand.DISSOLVE_STORM, f1: 320, f2: 1650, f3: 2250 },
+  { glyph: 'ᛡ', nombre: 'Ior', significado: 'Serpiente de fiordo / Corriente', fonema: '/io/', primo: 107, cicada29: true, stepIdx: 8, dissolveHex: '#06b6d4', coreHex: '#38bdf8', sdfShape: 'drakkar', viscosity: 2.10, fskCommand: BiopixelCommand.ACTION_WALK, f1: 350, f2: 1800, f3: 2500 },
+  { glyph: 'ᛠ', nombre: 'Ear', significado: 'Tierra / Retorno al polvo', fonema: '/ea/', primo: 109, cicada29: true, stepIdx: 1, dissolveHex: '#f97316', coreHex: '#fdba74', sdfShape: 'yggdrasil', viscosity: 1.50, fskCommand: BiopixelCommand.DISSOLVE_STORM, f1: 540, f2: 1350, f3: 2400 },
+
+  // === 4 RUNAS NORTHUMBRIAS ADICIONALES (COMPLETANDO EL LÉXICO P₃₃: p = 113 .. 137) ===
+  { glyph: 'ᛢ', nombre: 'Cweorth', significado: 'Hoguera ritual / Transmutación', fonema: '/kw/', primo: 113, cicada29: false, stepIdx: 6, dissolveHex: '#ff5500', coreHex: '#ffd166', sdfShape: 'runa_gar', viscosity: 2.25, fskCommand: BiopixelCommand.DISSOLVE_STORM, f1: 340, f2: 920, f3: 2300 },
+  { glyph: 'ᛣ', nombre: 'Calc', significado: 'Cáliz / Piedra sagrada', fonema: '/kʰ/', primo: 127, cicada29: false, stepIdx: 11, dissolveHex: '#00f0ff', coreHex: '#e0f2fe', sdfShape: 'runa_os', viscosity: 1.20, fskCommand: BiopixelCommand.FORM_AVATAR, f1: 320, f2: 1450, f3: 2450 },
+  { glyph: 'ᛤ', nombre: 'Cealc', significado: 'Acantilado blanco / Luz polar', fonema: '/kj/', primo: 131, cicada29: false, stepIdx: 15, dissolveHex: '#e2e8f0', coreHex: '#00f0ff', sdfShape: 'runa_os', viscosity: 0.75, fskCommand: BiopixelCommand.ACTION_SPEAK_GLOW, f1: 310, f2: 1750, f3: 2550 },
+  { glyph: 'ᚸ', nombre: 'Gar', significado: 'Lanza suprema / Eje 33° P₃₃', fonema: '/gˠ/', primo: 137, cicada29: false, stepIdx: 0, dissolveHex: '#00f0ff', coreHex: '#a855f7', sdfShape: 'runa_gar', viscosity: 1.95, fskCommand: BiopixelCommand.FORM_RUNE_GAR, f1: 330, f2: 1250, f3: 2300 },
+];
+
+export const RUNAS_33: Runa[] = SEEDS_33.map((seed, idx) => {
+  const step = RATIO_BY_STEP[seed.stepIdx] ?? RATIO_BY_STEP[0];
+  return {
+    index: idx + 1,
+    glyph: seed.glyph,
+    nombre: seed.nombre,
+    significado: seed.significado,
+    frecuenciaHz: Number((F0_BASE_HZ * step.ratio).toFixed(4)),
+    nota: step.nota,
+    escala: step.escala,
+    fonema: seed.fonema,
+    primo: seed.primo,
+    cicada29: seed.cicada29,
+    grupo: seed.cicada29 ? 'Cicada 29' : 'Futhorc +4',
+    dissolveHex: seed.dissolveHex,
+    coreHex: seed.coreHex,
+    sdfShape: seed.sdfShape,
+    viscosity: seed.viscosity,
+    fskCommand: seed.fskCommand,
+    f1: seed.f1,
+    f2: seed.f2,
+    f3: seed.f3,
+  };
+});
+
+const ALIAS_GLIFOS: Record<string, string> = {
+  'ᛊ': 'ᛋ',
+  'ᚲ': 'ᚳ',
+  'ᚺ': 'ᚻ',
+  'ᛃ': 'ᛄ',
+  'ᛜ': 'ᛝ',
+};
+
+export function buscarRunaPorGlifo(glyph: string): Runa | undefined {
+  const normalizado = ALIAS_GLIFOS[glyph] ?? glyph;
+  return RUNAS_33.find((r) => r.glyph === normalizado || r.glyph === glyph);
+}
+2/11 — src/data/curatedChannels.ts
+Ts
+import { Channel, ChannelCategory } from '../types';
+
+export interface CategoryTab {
+  id: ChannelCategory;
+  label: string;
+  icon: string;
+  description: string;
+}
+
+export const CHANNEL_CATEGORIES: CategoryTab[] = [
+  { id: 'TODOS', label: 'TODAS LAS SEÑALES GALDR TV', icon: 'ᚱ', description: 'Señal procedural GALDR TV P₃₃, Nordic Rock, Old English (Ænglisc) y Pauta Comercial' },
+  { id: 'CULTURA', label: 'GALDR TV P₃₃ & SAGAS EDDAS', icon: '⚔️', description: 'Biopíxeles 10D, Música Rúnica Skald Records, Edda Poética, Heimskringla y Ænglisc' },
+  { id: 'INSTITUCIONAL', label: 'PAUTA COMERCIAL & ARCHIVO', icon: '🏛️', description: 'Bloques publicitarios Nordic, calibración SMPTE 60FPS y archivo cultural abierto' },
+  { id: 'CIENCIA', label: 'ACÚSTICA P₃₃ & LINGÜÍSTICA', icon: '🎵', description: 'Síntesis procedural 261.6256 Hz, fonética Old English y módem acústico FSK' },
+  { id: 'GLOBAL', label: 'ROCK NÓRDICO & SKALD STAGE', icon: '🎸', description: 'Sesiones en vivo de Tagelharpa Industrial, Folklore Boreal y Cultura Pop' },
+  { id: 'NOTICIAS', label: 'IA, CÓDIGO & ARQUITECTURA P₃₃', icon: '🧠', description: 'Motor CRISTAL Broadcast Core, shaders WebGL y diseño sonoro procedural' },
+];
+
+export const CURATED_CHANNELS: Channel[] = [
+  // ==========================================
+  // 1. GALDR TV NORDIC & SEÑALES PRINCIPALES
+  // ==========================================
+  {
+    id: 'galdr-biopixel-cinema',
+    name: 'GALDR TV // Cine Procedural 10D & Eddas P₃₃',
+    category: 'CULTURA',
+    description: 'Canal matriz procedural de GALDR TV con biopíxeles 10D, mitología nórdica, Old English y pauta comercial en vivo.',
+    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+    streamUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+    fallbackUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+    badge: 'ᚱ GALDR P₃₃ LIVE',
+    country: 'Nordic Core',
+  },
+  {
+    id: 'skald-nordic-rock-tv',
+    name: 'Skald Rock TV // Industrial Tagelharpa & Nordic Anthems',
+    category: 'GLOBAL',
+    description: 'Señal musical de rock nórdico e industrial afinado en P₃₃ (261.6256 Hz) para audiencia angloparlante e internacional.',
+    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+    streamUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+    fallbackUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+    badge: '🎸 NORDIC ROCK',
+    country: 'UK / Nordic',
+  },
+  {
+    id: 'aenglisc-chronicles-tv',
+    name: 'Ænglisc Chronicle // Old English, Beowulf & Futhorc',
+    category: 'CULTURA',
+    description: 'Narrativa en Old English (Ænglisc), poemas anglosajones y enseñanza viva de las 33 runas Futhorc.',
+    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/SubaruOutbackSeeTheWorld.mp4',
+    streamUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/SubaruOutbackSeeTheWorld.mp4',
+    fallbackUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/SubaruOutbackSeeTheWorld.mp4',
+    badge: 'ᚸ ÆNGLISC P₃₃',
+    country: 'Northumbria',
+  },
+
+  // ==========================================
+  // 2. SKALD RECORDS, SAGAS & CINE DE DOMINIO PÚBLICO
+  // ==========================================
+  {
+    id: 'galdr-skald-studio',
+    name: 'Skald Records // Estudio Musical Algorítmico P₃₃',
+    category: 'CULTURA',
+    description: 'Estudio sonoro de composiciones rúnicas, Vals Hringwegas y paisaje acústico nórdico sincronizado con biopíxeles.',
+    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+    streamUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+    fallbackUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+    badge: '🎵 SKALD P₃₃',
+    country: 'Escandinavia',
+  },
+  {
+    id: 'p33-acoustics-lab',
+    name: 'Laboratorio Acústico P₃₃ // 261.6256 Hz & FSK Modem',
+    category: 'CIENCIA',
+    description: 'Demostraciones de esteganografía acústica FSK, síntesis de formantes vocales y resonancia armónica justa.',
+    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4',
+    streamUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4',
+    fallbackUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4',
+    badge: '🎛️ LAB P₃₃',
+    country: 'Nordic Lab',
+  },
+  {
+    id: 'us-national-archives-history',
+    name: 'Archivo Histórico & Crónicas de Pauta Comercial',
+    category: 'INSTITUCIONAL',
+    description: 'Registros históricos audiovisuales en dominio público y cortinillas de patrocinio para bloques comerciales.',
+    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
+    streamUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
+    fallbackUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
+    badge: '🏛️ ARCHIVO ABIERTO',
+    country: 'Global',
+  },
+
+  // ==========================================
+  // 3. CULTURA POP, CINE CLÁSICO & BROADCAST CORE
+  // ==========================================
+  {
+    id: 'pop-synth-folklore',
+    name: 'Boreal Pop & Synth // Cultura Pop Angloparlante',
+    category: 'GLOBAL',
+    description: 'Videoclips procedurales, entrevistas de música contemporánea y sesiones acústicas en inglés.',
+    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4',
+    streamUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4',
+    fallbackUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4',
+    badge: '⚡ POP NORDIC',
+    country: 'Global EN',
+  },
+  {
+    id: 'runic-cinema-vault',
+    name: 'Film Vault // Cine Clásico & Cuentos Procedurales',
+    category: 'CULTURA',
+    description: 'Obras cinematográficas en dominio público curadas con lectura rúnica y transición de biopíxeles.',
+    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4',
+    streamUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4',
+    fallbackUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4',
+    badge: '🎬 FILM VAULT',
+    country: 'Global',
+  },
+  {
+    id: 'cristal-core-tech',
+    name: 'CRISTAL Broadcast Core // Gráficos 3D & Web Audio',
+    category: 'NOTICIAS',
+    description: 'Arquitectura WebGL SSS, morfogénesis de 18,000 partículas, Goertzel Sync y estudio en tiempo real.',
+    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+    streamUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+    fallbackUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+    badge: '⚡ CRISTAL CORE',
+    country: 'Global',
+  },
+  {
+    id: 'mux-broadcast-calibration',
+    name: 'Patrón Técnico SMPTE // Calibración GALDR MCR 60FPS',
+    category: 'INSTITUCIONAL',
+    description: 'Patrón de ajuste técnico internacional Mux HD para control maestro de emisión, calibración de color y audio.',
+    url: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+    streamUrl: 'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+    fallbackUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+    badge: '📡 CALIBRACIÓN 60FPS',
+    country: 'Nordic MCR',
+  },
+];
+3/11 — src/config/stationOwnerConfig.ts
+Ts
+import { ScheduleItem, StationOwnerProfile } from '../types';
+
+export const GALDR_TV_OWNER_PROFILE: StationOwnerProfile = {
+  tenantId: 'tenant-01-galdr-tv',
+  stationName: 'GALDR TV',
+  shortName: 'GALDR TV · NORDIC P₃₃',
+  tagline: 'Televisora Nórdica Procedural de Biopíxeles · Sagas, Música Rúnica & Pauta Comercial',
+  platformOrigin: 'Motor Broadcast CRISTAL TV Commercial Core',
+  broadcastRegion: 'Emisión Nórdica Digital Continua 24/7',
+  editorialNotice:
+    'GALDR TV NORDIC · PRIMER NODO COMERCIAL DEL MOTOR CRISTAL TV // SEÑAL PROCEDURAL P₃₃, SAGAS EDDAS, HEIMSKRINGLA Y ESCAPARATE PUBLICITARIO EN VIVO',
+  accentHex: '#f59e0b',
+  defaultLowerThird: {
+    enabled: true,
+    title: 'GALDR TV NORDIC · SEÑAL COMERCIAL EN VIVO',
+    subtitle: 'Sagas Eddas, Música Rúnica P₃₃ & Espacios Publicitarios para Marcas Nórdicas',
+    location: 'NORDIC MCR · PAUTA ABIERTA',
+    theme: 'gold',
+    maskHeight: 'tall_broadcast',
+    showLocationPill: true,
+    locationPillPosition: 'top_right',
+    productBadge: 'EN AIRE 60 FPS',
+    whatsapp: '+47 900 33 880',
+    catalogUrl: '#vitrina-galdr',
+  },
+  defaultTickers: [
+    {
+      id: 'galdr-tk-1',
+      text: 'PAUTA COMERCIAL GALDR TV NORDIC // ANUNCIA TU MARCA, SELLO DISCOGRÁFICO O TIENDA CON SPOTS DE 30s Y ZÓCALOS EN VIVO 24/7',
+      category: 'PUBLICIDAD',
+      active: true,
+    },
+    {
+      id: 'galdr-tk-2',
+      text: 'GALDR TV EN VIVO // TELEVISORA NÓRDICA PROCEDURAL P₃₃ SOBRE MOTOR MCR CRISTAL TV · BIOPIXELES 3D + GOERTZEL SYNC',
+      category: 'EVENTO',
+      active: true,
+    },
+    {
+      id: 'galdr-tk-3',
+      text: 'VITRINA NORDIC & PATROCINIOS // ARTESANÍA FUTHARK, VINILOS RÚNICOS Y MENCIONES EN SHOW CON EL ELENCO DE 9 AGENTES',
+      category: 'PUBLICIDAD',
+      active: true,
+    },
+    {
+      id: 'galdr-tk-4',
+      text: 'OLD ENGLISH & FUTHORC 33 // SESIONES EN ÆNGLISC, ROCK NÓRDICO P₃₃ Y PANTALLA LÍQUIDA 10D DE BIOPIXTELES EN VIVO',
+      category: 'NOTICIA',
+      active: true,
+    },
+  ],
+  shoppingCatalog: [
+    {
+      id: 'prod-galdr-spot-prime',
+      name: 'Pauta Spot Prime 30s · GALDR TV Nordic',
+      price: '$149 / sem',
+      description: 'Spot publicitario en rotación 24h + Zócalo comercial en vivo y mención acústica P₃₃.',
+      storeLocation: 'Departamento Comercial GALDR TV',
+      badge: 'EXCLUSIVO',
+      stock: 8,
+      imageUrl: 'https://images.unsplash.com/photo-1518837695005-2083093ee35b?auto=format&fit=crop&w=400&q=80',
+      whatsapp: '+47 900 33 880',
+      catalogUrl: '#perfil-dueno',
+    },
+    {
+      id: 'prod-galdr-mencion-show',
+      name: 'Patrocinio Show & Zócalo Triple en Vivo',
+      price: '$79 / bloque',
+      description: 'Tu marca integrada durante debates bilingües del Elenco Nórdico y cintillo inferior.',
+      storeLocation: 'Pauta Directa Show en Vivo',
+      badge: 'TENDENCIA',
+      stock: 12,
+      imageUrl: 'https://images.unsplash.com/photo-1478737270239-2f02b77fc618?auto=format&fit=crop&w=400&q=80',
+      whatsapp: '+47 900 33 880',
+      catalogUrl: '#perfil-dueno',
+    },
+    {
+      id: 'prod-galdr-album',
+      name: 'Edición Vinilo & Álbum P₃₃ · Skald Records',
+      price: '$29.90',
+      description: 'Vals Hringwegas, Baldur’s Fall y composiciones algorítmicas P₃₃ en máster 24-bit.',
+      storeLocation: 'Skald Records Nordic',
+      badge: 'ÚLTIMAS PIEZAS',
+      stock: 15,
+      imageUrl: 'https://images.unsplash.com/photo-1461784121038-f088ca1e7714?auto=format&fit=crop&w=400&q=80',
+      whatsapp: '+47 900 33 880',
+      catalogUrl: '#perfil-dueno',
+    },
+    {
+      id: 'prod-galdr-futhark',
+      name: 'Amuleto Rúnico Futhark · Forja Nordic',
+      price: '$45.00',
+      description: 'Pieza artesanal en bronce envejecido y plata nórdica tallada con runas Elder Futhark.',
+      storeLocation: 'Taller Futhark · Escandinavia',
+      badge: 'OFERTA',
+      stock: 9,
+      imageUrl: 'https://images.unsplash.com/photo-1515562141207-7a88fb7ce338?auto=format&fit=crop&w=400&q=80',
+      whatsapp: '+47 900 33 880',
+      catalogUrl: '#perfil-dueno',
+    },
+  ],
+};
+
+export const crearEscaletaInicialGaldrTV = (): ScheduleItem[] => {
+  const today = new Date().toISOString().split('T')[0];
+  return [
+    {
+      id: 'galdr-sched-1',
+      dayOffset: 0,
+      dateStr: today,
+      time: '06:00',
+      title: 'APERTURA GALDR TV NORDIC · IDENT ACÚSTICO P₃₃',
+      type: 'ESPECIAL',
+      description: 'Secuencia inaugural procedural con sincronía Goertzel P₃₃ y presentación de señal comercial.',
+      sponsor: 'GALDR TV Nordic Core',
+      mediaUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+      videoFileName: 'GALDR_IDENT_P33.MP4',
+      videoDuration: '05:00',
+      videoDurationSeconds: 300,
+      items: [
+        {
+          id: 'galdr-clip-1',
+          title: 'APERTURA GALDR TV NORDIC · IDENT P₃₃',
+          type: 'INSTITUCIONAL',
+          duration: '05:00',
+          durationSeconds: 300,
+          mediaUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+          sponsor: 'GALDR TV Nordic Core',
+        },
+      ],
+    },
+    {
+      id: 'galdr-sched-2',
+      dayOffset: 0,
+      dateStr: today,
+      time: '08:00',
+      title: 'EDDA MENOR · BIOPIXELES PROCEDURALES P₃₃',
+      type: 'CULTURA',
+      description: 'Relatos épicos de la Edda Poética, Edda Prosaica y crónicas Heimskringla en tiempo real.',
+      sponsor: 'Skald Records & Edda Archive',
+      mediaUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+      videoFileName: 'EDDA_BIOPIXELES_P33.MP4',
+      videoDuration: '30:00',
+      videoDurationSeconds: 1800,
+      items: [
+        {
+          id: 'galdr-clip-2',
+          title: 'EDDA MENOR · CAPÍTULO PROCEDURAL P₃₃',
+          type: 'PROGRAMA',
+          duration: '30:00',
+          durationSeconds: 1800,
+          mediaUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',
+          sponsor: 'Skald Records',
+        },
+      ],
+    },
+    {
+      id: 'galdr-sched-3',
+      dayOffset: 0,
+      dateStr: today,
+      time: '10:00',
+      title: 'BLOQUE PUBLICITARIO · PAUTA COMERCIAL NORDIC 30s',
+      type: 'PUBLICIDAD',
+      description: 'Rotación comercial de anunciantes nórdicos, sellos discográficos y vitrina Futhark en vivo.',
+      sponsor: 'Pauta Comercial GALDR TV',
+      mediaUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4',
+      videoFileName: 'SPOT_PAUTA_NORDIC_30S.MP4',
+      videoDuration: '00:30',
+      videoDurationSeconds: 30,
+      items: [
+        {
+          id: 'galdr-clip-3',
+          title: 'PAUTA COMERCIAL · MARCAS NORDIC 30s',
+          type: 'SPOT',
+          duration: '00:30',
+          durationSeconds: 30,
+          mediaUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4',
+          sponsor: 'Departamento Comercial GALDR TV',
+        },
+      ],
+    },
+    {
+      id: 'galdr-sched-4',
+      dayOffset: 0,
+      dateStr: today,
+      time: '12:00',
+      title: 'SKALD RECORDS · VALS HRINGWEGAS & BALDUR’S FALL',
+      type: 'MUSICAL',
+      description: 'Estudio musical algorítmico P₃₃ con visualización de ondas rúnicas y biopíxeles 60 FPS.',
+      sponsor: 'Skald Records Nordic',
+      mediaUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+      videoFileName: 'SKALD_VALS_HRINGWEGAS.MP4',
+      videoDuration: '45:00',
+      videoDurationSeconds: 2700,
+      items: [
+        {
+          id: 'galdr-clip-4',
+          title: 'SESIÓN SKALD RECORDS · MÁSTER 24-BIT',
+          type: 'PROGRAMA',
+          duration: '45:00',
+          durationSeconds: 2700,
+          mediaUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',
+          sponsor: 'Skald Records Nordic',
+        },
+      ],
+    },
+    {
+      id: 'galdr-sched-5',
+      dayOffset: 0,
+      dateStr: today,
+      time: '16:00',
+      title: 'OLD ENGLISH & NORDIC ROCK · SESIÓN FUTHORC 33 P₃₃',
+      type: 'DOCUMENTAL',
+      description: 'Recital bilingüe en Old English (Ænglisc) con cuerdas Tagelharpa P₃₃ y morfogénesis 10D.',
+      sponsor: 'GALDR TV Cultura & Rock Nórdico',
+      mediaUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
+      videoFileName: 'GALDR_AENGLISC_FUTHORC_33.MP4',
+      videoDuration: '45:00',
+      videoDurationSeconds: 2700,
+      items: [
+        {
+          id: 'galdr-clip-5',
+          title: 'FUTHORC 33 · BEOWULF & TAGELHARPA ROCK',
+          type: 'DOCUMENTAL',
+          duration: '45:00',
+          durationSeconds: 2700,
+          mediaUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
+          sponsor: 'GALDR TV Cultura & Rock Nórdico',
+        },
+      ],
+    },
+  ];
+};
+4/11 — src/utils/galdrAudio.ts
+Ts
+/**
+ * galdrAudio.ts
+ * Motor sonoro procedural P₃₃ en Web Audio API para el Estudio GALDR Records & TV:
+ * - Síntesis física de instrumentos históricos nórdicos + Rock Industrial (Kulning, Fidla, Tagelharpa, Lur, Tambor, RockTagelharpa)
+ * - Modulación de fase ℤ₄ y saturación tanh(drive)
+ * - Ecualizador Maestro de 4 bandas sintonizado en frecuencias P₃₃ (261, 327, 392, 519 Hz)
+ */
+
+export interface PresetInstrumento {
+  id: string;
+  nombre: string;
+  tipoOnda: OscillatorType;
+  armonicos: number[];
+  ataque: number;
+  decaimiento: number;
+  filtroHz: number;
+  ruidoPercusion?: number;
+}
+
+export const PRESETS_INSTRUMENTOS: Record<
+  'Kulning' | 'Fidla' | 'Tagelharpa' | 'Lur' | 'Tambor' | 'RockTagelharpa',
+  PresetInstrumento
+> = {
+  Kulning: {
+    id: 'Kulning',
+    nombre: 'Kulning (Voz Nórdica)',
+    tipoOnda: 'sine',
+    armonicos: [1, 0.35, 0.14],
+    ataque: 0.04,
+    decaimiento: 0.32,
+    filtroHz: 3400,
+  },
+  Fidla: {
+    id: 'Fidla',
+    nombre: 'Fidla (Violín de Arco)',
+    tipoOnda: 'sawtooth',
+    armonicos: [1, 0.65, 0.38, 0.22],
+    ataque: 0.055,
+    decaimiento: 0.24,
+    filtroHz: 2600,
+  },
+  Tagelharpa: {
+    id: 'Tagelharpa',
+    nombre: 'Tagelharpa (Lira de Crin)',
+    tipoOnda: 'sawtooth',
+    armonicos: [1, 0.85, 0.55, 0.3],
+    ataque: 0.035,
+    decaimiento: 0.42,
+    filtroHz: 1900,
+  },
+  Lur: {
+    id: 'Lur',
+    nombre: 'Lur (Trompa Grave P₃₃)',
+    tipoOnda: 'triangle',
+    armonicos: [1, 0.9, 0.45],
+    ataque: 0.06,
+    decaimiento: 0.48,
+    filtroHz: 950,
+  },
+  Tambor: {
+    id: 'Tambor',
+    nombre: 'Tambor de Marco Ritual',
+    tipoOnda: 'sine',
+    armonicos: [1, 0.4],
+    ataque: 0.006,
+    decaimiento: 0.22,
+    filtroHz: 420,
+    ruidoPercusion: 0.45,
+  },
+  RockTagelharpa: {
+    id: 'RockTagelharpa',
+    nombre: 'Rock Nórdico (Cuerdas + Overdrive)',
+    tipoOnda: 'sawtooth',
+    armonicos: [1, 0.92, 0.7, 0.48],
+    ataque: 0.02,
+    decaimiento: 0.38,
+    filtroHz: 2800,
+  },
+};
+
+export interface BandaEQ {
+  grave261: number;
+  medio327: number;
+  agudo392: number;
+  muyAgudo519: number;
+}
+
+export interface OpcionesTocar {
+  faseZ4?: 0 | 1 | 2 | 3;
+  driveTanh?: number;
+  volumen?: number;
+}
+
+let sharedCtx: AudioContext | null = null;
+let masterBus: GainNode | null = null;
+let eqFilters: BiquadFilterNode[] = [];
+let driveCurveCache: Record<number, Float32Array<ArrayBuffer>> = {};
+
+function ensureAudioContext(): { ctx: AudioContext; destination: GainNode } {
+  if (!sharedCtx) {
+    const AudioCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    sharedCtx = new AudioCtor();
+    masterBus = sharedCtx.createGain();
+    masterBus.gain.value = 0.85;
+
+    const freqs = [261.6256, 327.032, 392.4384, 519.25];
+    eqFilters = freqs.map((f, idx) => {
+      const filt = sharedCtx!.createBiquadFilter();
+      filt.type = idx === 0 ? 'lowshelf' : idx === 3 ? 'highshelf' : 'peaking';
+      filt.frequency.value = f;
+      filt.Q.value = 1.4;
+      filt.gain.value = 0;
+      return filt;
+    });
+
+    masterBus.connect(eqFilters[0]);
+    eqFilters[0].connect(eqFilters[1]);
+    eqFilters[1].connect(eqFilters[2]);
+    eqFilters[2].connect(eqFilters[3]);
+    eqFilters[3].connect(sharedCtx.destination);
+  }
+  if (sharedCtx.state === 'suspended') {
+    sharedCtx.resume().catch(() => {});
+  }
+  return { ctx: sharedCtx, destination: masterBus! };
+}
+
+function getTanhCurve(drive: number): Float32Array<ArrayBuffer> {
+  const key = Math.round(drive * 10);
+  if (!driveCurveCache[key]) {
+    const len = 256;
+    const arr = new Float32Array(new ArrayBuffer(len * 4));
+    for (let i = 0; i < len; i++) {
+      const x = (i * 2) / len - 1;
+      arr[i] = Math.tanh(x * Math.max(1, drive));
+    }
+    driveCurveCache[key] = arr;
+  }
+  return driveCurveCache[key];
+}
+
+export function setMasterEQ(eq: BandaEQ): void {
+  if (eqFilters.length !== 4) return;
+  const values = [eq.grave261, eq.medio327, eq.agudo392, eq.muyAgudo519];
+  values.forEach((v, idx) => {
+    const db = ((v - 50) / 50) * 12;
+    eqFilters[idx].gain.value = db;
+  });
+}
+
+export function tocarInstrumento(
+  frecuenciaHz: number,
+  instrumento: keyof typeof PRESETS_INSTRUMENTOS,
+  duracionSec = 0.4,
+  opciones: OpcionesTocar = {}
+): void {
+  const { ctx, destination } = ensureAudioContext();
+  const preset = PRESETS_INSTRUMENTOS[instrumento] ?? PRESETS_INSTRUMENTOS.Tagelharpa;
+  const now = ctx.currentTime;
+  const vol = Math.max(0.01, Math.min(1.4, opciones.volumen ?? 0.9)) * 0.24;
+  const faseOffset = (opciones.faseZ4 ?? 0) * 0.0025;
+
+  const shaper = ctx.createWaveShaper();
+  shaper.curve = getTanhCurve(opciones.driveTanh ?? 2.2);
+
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(preset.filtroHz, now);
+  filter.Q.value = instrumento === 'Tambor' ? 3.5 : 1.8;
+
+  const env = ctx.createGain();
+  env.gain.setValueAtTime(0.0001, now);
+  env.gain.linearRampToValueAtTime(vol, now + preset.ataque);
+  env.gain.exponentialRampToValueAtTime(0.0001, now + Math.max(0.12, duracionSec));
+
+  shaper.connect(filter);
+  filter.connect(env);
+  env.connect(destination);
+
+  if (instrumento === 'Tambor') {
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    const baseDrum = Math.max(55, Math.min(140, frecuenciaHz * 0.28));
+    osc.frequency.setValueAtTime(baseDrum * 1.9, now);
+    osc.frequency.exponentialRampToValueAtTime(baseDrum, now + 0.09);
+    osc.connect(shaper);
+    osc.start(now + faseOffset);
+    osc.stop(now + Math.max(0.18, duracionSec) + 0.04);
+    return;
+  }
+
+  const baseFreq = instrumento === 'Lur' ? frecuenciaHz * 0.5 : frecuenciaHz;
+
+  preset.armonicos.forEach((amp, i) => {
+    const osc = ctx.createOscillator();
+    osc.type = i === 0 ? preset.tipoOnda : 'triangle';
+    osc.frequency.setValueAtTime(baseFreq * (i + 1), now + faseOffset);
+    osc.detune.setValueAtTime(((opciones.faseZ4 ?? 0) - 1.5) * 3.5, now);
+
+    const g = ctx.createGain();
+    g.gain.value = amp * 0.45;
+    osc.connect(g);
+    g.connect(shaper);
+
+    osc.start(now + faseOffset);
+    osc.stop(now + Math.max(0.15, duracionSec) + 0.05);
+  });
+}
+5/11 — src/utils/AcousticCodeModem.ts
+Ts
+/**
+ * AcousticCodeModem.ts
+ * Esteganografía Acústica por Modulación de Frecuencia (FSK) de 4 bits en Tiempo Real
+ * para sincronización autosuficiente entre la síntesis sonora de GALDR TV y la pantalla líquida de biopíxeles.
+ */
+
+export enum BiopixelCommand {
+  IDLE_LIQUID = 0x00,       // Pantalla líquida en reposo (Curl Noise suave)
+  FORM_RUNE_GAR = 0x01,     // Condensar biopíxeles en la runa Gar (ᚸ)
+  FORM_AVATAR = 0x02,       // Esculpir rostro del narrador (Morfogénesis 0.0)
+  ACTION_WALK = 0x03,       // Onda de desplazamiento / caminar
+  ACTION_SPEAK_GLOW = 0x04, // Pulso Fresnel intenso al hablar
+  DISSOLVE_STORM = 0x05,    // Explosión de partículas al ritmo del tambor
+}
+
+export interface AcousticModemOptions {
+  freqSync?: number;
+  freqZero?: number;
+  freqOne?: number;
+  bitDurationSec?: number;
+  threshold?: number;
+  carrierGain?: number;
+}
+
+export interface AcousticModemTelemetry {
+  syncEnergy: number;
+  zeroEnergy: number;
+  oneEnergy: number;
+  isReceiving: boolean;
+  lastDecodedCommand: BiopixelCommand | null;
+  packetCount: number;
+}
+
+export class AcousticCodeModem {
+  private audioCtx: AudioContext;
+  private analyser: AnalyserNode;
+  private freqData: Uint8Array<ArrayBuffer>;
+
+  // Frecuencias portadoras (banda ultrasónica/alta fuera de la melodía musical)
+  private readonly freqSync: number;
+  private readonly freqZero: number;
+  private readonly freqOne: number;
+  private readonly bitDuration: number;
+  private readonly threshold: number;
+  private readonly carrierGain: number;
+
+  private binSync: number;
+  private binZero: number;
+  private binOne: number;
+
+  // Buffer de recepción en tiempo real (cero asignaciones dinámicas en bucle)
+  private isReceiving: boolean = false;
+  private bitBuffer: number[] = [];
+  private nextSampleTime: number = 0;
+  private cooldownUntil: number = 0;
+  private lastDecodedCommand: BiopixelCommand | null = null;
+  private packetCount: number = 0;
+  private connectedSources = new Set<AudioNode>();
+
+  constructor(audioCtx: AudioContext, options: AcousticModemOptions = {}) {
+    this.audioCtx = audioCtx;
+
+    // Garantizar que las portadoras estén dentro del límite Nyquist del AudioContext
+    const nyquist = this.audioCtx.sampleRate * 0.5;
+    const scaleIfLowSampleRate = nyquist < 20000 ? (nyquist * 0.9) / 19200 : 1;
+
+    this.freqSync = Math.round((options.freqSync ?? 18000) * scaleIfLowSampleRate);
+    this.freqZero = Math.round((options.freqZero ?? 18600) * scaleIfLowSampleRate);
+    this.freqOne = Math.round((options.freqOne ?? 19200) * scaleIfLowSampleRate);
+    this.bitDuration = options.bitDurationSec ?? 0.032; // 32 ms por bit (~2 fotogramas a 60 FPS)
+    this.threshold = options.threshold ?? 45;
+    this.carrierGain = options.carrierGain ?? 0.04;
+
+    this.analyser = this.audioCtx.createAnalyser();
+    this.analyser.fftSize = 1024; // Alta resolución para distinguir 18.0, 18.6 y 19.2 kHz
+    this.analyser.smoothingTimeConstant = 0.0; // Sin inercia para lectura digital precisa
+
+    this.freqData = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
+    const step = this.audioCtx.sampleRate / this.analyser.fftSize;
+
+    this.binSync = Math.min(this.analyser.frequencyBinCount - 1, Math.round(this.freqSync / step));
+    this.binZero = Math.min(this.analyser.frequencyBinCount - 1, Math.round(this.freqZero / step));
+    this.binOne = Math.min(this.analyser.frequencyBinCount - 1, Math.round(this.freqOne / step));
+  }
+
+  /**
+   * Conecta la salida maestra de la música al módem receptor de la pantalla
+   */
+  public attachToMusicBus(musicOutputNode: AudioNode): void {
+    if (this.connectedSources.has(musicOutputNode)) return;
+    musicOutputNode.connect(this.analyser);
+    this.connectedSources.add(musicOutputNode);
+  }
+
+  /**
+   * Desconecta una o todas las fuentes del analizador FSK
+   */
+  public detachFromMusicBus(musicOutputNode?: AudioNode): void {
+    if (musicOutputNode) {
+      try {
+        musicOutputNode.disconnect(this.analyser);
+      } catch (_) {}
+      this.connectedSources.delete(musicOutputNode);
+      return;
+    }
+
+    this.connectedSources.forEach((node) => {
+      try {
+        node.disconnect(this.analyser);
+      } catch (_) {}
+    });
+    this.connectedSources.clear();
+  }
+
+  /**
+   * EMISOR: Inyecta un comando de 4 bits (0x00 - 0x0F) dentro de la pista musical en un instante dado
+   */
+  public injectCommandIntoMusic(
+    destinationBus: AudioNode,
+    command: BiopixelCommand,
+    startTime: number = this.audioCtx.currentTime
+  ): void {
+    const safeStart = Math.max(startTime, this.audioCtx.currentTime);
+    const osc = this.audioCtx.createOscillator();
+    const gain = this.audioCtx.createGain();
+
+    osc.type = 'sine';
+    // Volumen muy bajo (inaudible para el espectador, suficiente para el FFT digital)
+    gain.gain.setValueAtTime(0.0, safeStart);
+    gain.gain.linearRampToValueAtTime(this.carrierGain, safeStart + 0.004);
+
+    let cursor = safeStart;
+
+    // 1. Pulso de sincronización (Start)
+    osc.frequency.setValueAtTime(this.freqSync, cursor);
+    cursor += this.bitDuration;
+
+    // 2. Codificar los 4 bits del comando (MSB a LSB)
+    const nibble = command & 0x0f;
+    for (let bitIdx = 3; bitIdx >= 0; bitIdx--) {
+      const bit = (nibble >> bitIdx) & 1;
+      const freq = bit === 1 ? this.freqOne : this.freqZero;
+      osc.frequency.setValueAtTime(freq, cursor);
+      cursor += this.bitDuration;
+    }
+
+    // 3. Apagar portadora limpiamente sin clics
+    gain.gain.setValueAtTime(this.carrierGain, cursor);
+    gain.gain.linearRampToValueAtTime(0.0, cursor + 0.005);
+
+    osc.connect(gain);
+    gain.connect(destinationBus);
+
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch (_) {}
+    };
+
+    osc.start(safeStart);
+    osc.stop(cursor + 0.01);
+  }
+
+  /**
+   * RECEPTOR: Ejecutar a 60 FPS dentro del bucle de la pantalla líquida de biopíxeles.
+   * Devuelve un BiopixelCommand cuando decodifica una instrucción oculta en la música.
+   */
+  public listenFrame(currentTimeSec: number = this.audioCtx.currentTime): BiopixelCommand | null {
+    this.analyser.getByteFrequencyData(this.freqData);
+
+    const energySync = this.freqData[this.binSync];
+    const energyZero = this.freqData[this.binZero];
+    const energyOne = this.freqData[this.binOne];
+    const margin = 12;
+
+    // Si retrocede el reloj (ej. reinicio de AudioContext), limpiar estado
+    if (currentTimeSec + this.bitDuration < this.nextSampleTime - this.bitDuration * 6) {
+      this.reset();
+    }
+
+    // Detectar pulso de inicio de instrucción (Start Bit) respetando ventana de enfriamiento
+    if (
+      !this.isReceiving &&
+      currentTimeSec >= this.cooldownUntil &&
+      energySync > this.threshold &&
+      energySync > energyZero + margin &&
+      energySync > energyOne + margin
+    ) {
+      this.isReceiving = true;
+      this.bitBuffer.length = 0;
+      // Apuntar al centro aproximado del Bit 3 (t0 + bitDuration .. t0 + 2*bitDuration)
+      this.nextSampleTime = currentTimeSec + this.bitDuration;
+      return null;
+    }
+
+    // Muestrear cada bit según la ventana temporal fija para evitar deriva acumulada
+    if (this.isReceiving && currentTimeSec >= this.nextSampleTime) {
+      // Si hubo un bloqueo largo del hilo (> 2.2 bits), descartar paquete corrupto
+      if (currentTimeSec - this.nextSampleTime > this.bitDuration * 1.2) {
+        this.isReceiving = false;
+        this.bitBuffer.length = 0;
+        return null;
+      }
+
+      this.nextSampleTime += this.bitDuration;
+
+      if (energyOne > this.threshold && energyOne > energyZero) {
+        this.bitBuffer.push(1);
+      } else if (energyZero > this.threshold && energyZero >= energyOne) {
+        this.bitBuffer.push(0);
+      } else {
+        // Señal perdida o ruido: abortar paquete limpiamente
+        this.isReceiving = false;
+        this.bitBuffer.length = 0;
+        return null;
+      }
+
+      // Cuando se completan los 4 bits, reconstruir el comando por índice exacto
+      if (this.bitBuffer.length === 4) {
+        this.isReceiving = false;
+        const decodedValue =
+          ((this.bitBuffer[0] & 1) << 3) |
+          ((this.bitBuffer[1] & 1) << 2) |
+          ((this.bitBuffer[2] & 1) << 1) |
+          (this.bitBuffer[3] & 1);
+
+        this.bitBuffer.length = 0;
+        this.cooldownUntil = currentTimeSec + this.bitDuration * 0.75;
+        this.lastDecodedCommand = decodedValue as BiopixelCommand;
+        this.packetCount += 1;
+        return this.lastDecodedCommand;
+      }
+    }
+
+    return null;
+  }
+
+  public getSpectrumTelemetry(): AcousticModemTelemetry {
+    this.analyser.getByteFrequencyData(this.freqData);
+    return {
+      syncEnergy: this.freqData[this.binSync],
+      zeroEnergy: this.freqData[this.binZero],
+      oneEnergy: this.freqData[this.binOne],
+      isReceiving: this.isReceiving,
+      lastDecodedCommand: this.lastDecodedCommand,
+      packetCount: this.packetCount,
+    };
+  }
+
+  public getAnalyserNode(): AnalyserNode {
+    return this.analyser;
+  }
+
+  public reset(): void {
+    this.isReceiving = false;
+    this.bitBuffer.length = 0;
+    this.nextSampleTime = 0;
+    this.cooldownUntil = 0;
+  }
+}
+6/11 — src/utils/cristalAcousticPulse.ts
+Ts
+// ============================================================================
+// CRISTAL TV ACOUSTIC HARMONIC PULSE SYNTHESIZER
+// Generates crystalline harmonic chimes, pirouette swirls, wink pings,
+// and broadcast opening chords using Web Audio API (zero external assets).
+// ============================================================================
+
+let audioCtx: AudioContext | null = null;
+let isAudioEnabled: boolean = (() => {
+  if (typeof window !== 'undefined') {
+    const saved = localStorage.getItem('cristal_tv_acoustic_enabled');
+    // Default to true or saved state
+    return saved !== null ? saved === 'true' : true;
+  }
+  return true;
+})();
+
+const listeners = new Set<(enabled: boolean) => void>();
+
+const getAudioContext = (): AudioContext | null => {
+  if (typeof window === 'undefined') return null;
+  if (!audioCtx) {
+    const AudioContextClass = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (AudioContextClass) {
+      audioCtx = new AudioContextClass();
+    }
+  }
+  if (audioCtx && audioCtx.state === 'suspended') {
+    audioCtx.resume().catch(() => {});
+  }
+  return audioCtx;
+};
+
+export const setAcousticAudioEnabled = (enabled: boolean) => {
+  isAudioEnabled = enabled;
+  if (typeof window !== 'undefined') {
+    localStorage.setItem('cristal_tv_acoustic_enabled', String(enabled));
+  }
+  listeners.forEach((fn) => fn(isAudioEnabled));
+};
+
+export const toggleAcousticAudio = (): boolean => {
+  const newState = !isAudioEnabled;
+  setAcousticAudioEnabled(newState);
+  return newState;
+};
+
+export const getAcousticAudioEnabled = (): boolean => isAudioEnabled;
+
+export const subscribeAcousticAudioState = (cb: (enabled: boolean) => void): (() => void) => {
+  listeners.add(cb);
+  return () => {
+    listeners.delete(cb);
+  };
+};
+
+// 1. Playful Wink Acoustic Twinkle (✨ Campana cristalina con trino suave)
+export const playAcousticWinkTwinkle = () => {
+  if (!isAudioEnabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const notes = [1318.51, 1567.98, 2093.0]; // E6, G6, C7
+
+  notes.forEach((freq, i) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, now + i * 0.06);
+
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(freq, now);
+    filter.Q.setValueAtTime(8.0, now);
+
+    gain.gain.setValueAtTime(0.0001, now + i * 0.06);
+    gain.gain.exponentialRampToValueAtTime(0.05, now + i * 0.06 + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.06 + 0.35);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(now + i * 0.06);
+    osc.stop(now + i * 0.06 + 0.4);
+  });
+};
+
+// 2. Pirouette Dance Swirl & Glissando (🌀 Remolino armónico de giro 3D)
+export const playAcousticDanceSwirl = () => {
+  if (!isAudioEnabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  const filter = ctx.createBiquadFilter();
+
+  osc.type = 'triangle';
+  // Ascending glissando
+  osc.frequency.setValueAtTime(523.25, now); // C5
+  osc.frequency.exponentialRampToValueAtTime(1567.98, now + 0.8); // G6
+  osc.frequency.exponentialRampToValueAtTime(2093.0, now + 1.4); // C7
+
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(1200, now);
+  filter.frequency.exponentialRampToValueAtTime(4500, now + 1.0);
+  filter.Q.setValueAtTime(4.0, now);
+
+  gain.gain.setValueAtTime(0.001, now);
+  gain.gain.linearRampToValueAtTime(0.04, now + 0.4);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.8);
+
+  osc.connect(filter);
+  filter.connect(gain);
+  gain.connect(ctx.destination);
+
+  osc.start(now);
+  osc.stop(now + 1.9);
+};
+
+// 3. Supernova Dissolve Sparkle Burst (💥 Desvanecimiento estelar de partículas)
+export const playAcousticDissolveBurst = () => {
+  if (!isAudioEnabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  const freqs = [1760.0, 2637.02, 3520.0]; // A6, E7, A7
+
+  freqs.forEach((freq, idx) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, now + idx * 0.04);
+    osc.frequency.exponentialRampToValueAtTime(freq * 1.25, now + idx * 0.04 + 0.2);
+
+    gain.gain.setValueAtTime(0.0001, now + idx * 0.04);
+    gain.gain.linearRampToValueAtTime(0.035, now + idx * 0.04 + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.04 + 0.4);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(now + idx * 0.04);
+    osc.stop(now + idx * 0.04 + 0.45);
+  });
+};
+
+// 4. TV Professional Opening Chime: "CRISTAL TV" Broadcast Chime (🎵 Acorde de Cristal Mayor Familiar)
+export const playAcousticBroadcastChime = () => {
+  if (!isAudioEnabled) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  // C Major 9 add #11 Crystal Chord (Frecuencias de pureza de cuarzo: C5, G5, E6, B6, D7)
+  const chordFreqs = [523.25, 783.99, 1318.51, 1975.53, 2349.32];
+
+  chordFreqs.forEach((freq, idx) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+
+    osc.type = idx % 2 === 0 ? 'sine' : 'triangle';
+    osc.frequency.setValueAtTime(freq, now + idx * 0.05);
+
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(freq, now);
+    filter.Q.setValueAtTime(10.0, now);
+
+    gain.gain.setValueAtTime(0.0001, now + idx * 0.05);
+    gain.gain.linearRampToValueAtTime(0.05, now + idx * 0.05 + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.05 + 1.8);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(now + idx * 0.05);
+    osc.stop(now + idx * 0.05 + 1.9);
+  });
+};
+7/11 — src/utils/catalogo.ts
+Ts
+import { buscarRunaPorGlifo } from '../data/runas33';
+
+export interface ObraMaestra {
+  id: string;
+  titulo: string;
+  fecha: string;
+  letraOldEnglish: string[];
+  traduccion: string[];
+  partituraRunas: string[];
+  firmaGodel: string;
+  audioUrl?: string;
+}
+
+const CATALOG_STORAGE_KEY = 'galdr_records_catalogo_v1';
+
+/**
+ * Calcula una Firma de Gödel determinista P₃₃ multiplicando primos asignados a cada runa
+ * (limitado con aritmética BigInt y formato compacto hex/decimal para lectura clara).
+ */
+export function calcularFirmaGodel(runas: string[]): string {
+  const validas = runas.filter((g) => g && g !== '·');
+  if (validas.length === 0) return 'P33:0';
+
+  let product = 1n;
+  const maxSlice = validas.slice(0, 24);
+  for (const glifo of maxSlice) {
+    const runa = buscarRunaPorGlifo(glifo);
+    const p = BigInt(runa?.primo ?? 2);
+    product *= p;
+  }
+  const suffix = validas.length > 24 ? `+${validas.length - 24}` : '';
+  const hex = product.toString(16).toUpperCase();
+  return `G33-${validas.length}R-${hex.slice(0, 14)}${suffix}`;
+}
+
+export function obtenerObras(): ObraMaestra[] {
+  try {
+    const raw = localStorage.getItem(CATALOG_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function guardarObra(input: {
+  titulo: string;
+  letraOldEnglish: string[];
+  traduccion: string[];
+  partituraRunas: string[];
+  audioUrl?: string;
+}): ObraMaestra {
+  const actual = obtenerObras();
+  const firmaGodel = calcularFirmaGodel(input.partituraRunas);
+  const nueva: ObraMaestra = {
+    id: `obra-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    titulo: input.titulo || 'Obra Sin Título',
+    fecha: new Date().toLocaleDateString('es-ES', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    }),
+    letraOldEnglish: input.letraOldEnglish,
+    traduccion: input.traduccion,
+    partituraRunas: input.partituraRunas,
+    firmaGodel,
+    audioUrl: input.audioUrl,
+  };
+  try {
+    localStorage.setItem(CATALOG_STORAGE_KEY, JSON.stringify([...actual, nueva]));
+  } catch {
+    // Fallback sin audioUrl si excede cuota de localStorage
+    const sinAudio = { ...nueva, audioUrl: undefined };
+    localStorage.setItem(CATALOG_STORAGE_KEY, JSON.stringify([...actual, sinAudio]));
+  }
+  return nueva;
+}
+
+export function eliminarObra(id: string): void {
+  try {
+    const restantes = obtenerObras().filter((o) => o.id !== id);
+    localStorage.setItem(CATALOG_STORAGE_KEY, JSON.stringify(restantes));
+  } catch {
+    // Ignore storage error
+  }
+}
+8/11 — src/utils/almacenamiento.ts
+Ts
+export interface ProyectoGaldr {
+  id: string;
+  nombre: string;
+  fecha: string;
+  pistas: Record<string, string[]>;
+}
+
+const PROJECTS_STORAGE_KEY = 'galdr_records_proyectos_v1';
+
+export function obtenerProyectos(): ProyectoGaldr[] {
+  try {
+    const raw = localStorage.getItem(PROJECTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function guardarProyecto(nombre: string, pistas: Record<string, string[]>): ProyectoGaldr {
+  const actuales = obtenerProyectos();
+  const nuevo: ProyectoGaldr = {
+    id: `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    nombre: nombre.trim() || 'Proyecto Sin Título',
+    fecha: new Date().toISOString(),
+    pistas,
+  };
+  try {
+    localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify([nuevo, ...actuales]));
+  } catch {
+    // Ignore quota failure
+  }
+  return nuevo;
+}
+
+export function eliminarProyecto(id: string): void {
+  try {
+    const restantes = obtenerProyectos().filter((p) => p.id !== id);
+    localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify(restantes));
+  } catch {
+    // Ignore failure
+  }
+}
+9/11 — src/utils/cabinaVoz.ts
+Ts
+/**
+ * cabinaVoz.ts
+ * Captura de micrófono real mediante MediaRecorder API para la Cabina de Voz de GALDR Records.
+ */
+
+let voiceRecorder: MediaRecorder | null = null;
+let voiceChunks: Blob[] = [];
+let voiceStream: MediaStream | null = null;
+
+export async function iniciarGrabacionVoz(): Promise<boolean> {
+  try {
+    voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    voiceChunks = [];
+    voiceRecorder = new MediaRecorder(voiceStream);
+    voiceRecorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) {
+        voiceChunks.push(e.data);
+      }
+    };
+    voiceRecorder.start();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function detenerGrabacionVoz(): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    if (!voiceRecorder) {
+      resolve(null);
+      return;
+    }
+    const recorder = voiceRecorder;
+    recorder.onstop = () => {
+      const mimeType = recorder.mimeType || 'audio/webm';
+      const blob = voiceChunks.length > 0 ? new Blob(voiceChunks, { type: mimeType }) : null;
+      voiceChunks = [];
+      voiceStream?.getTracks().forEach((t) => t.stop());
+      voiceStream = null;
+      voiceRecorder = null;
+      resolve(blob);
+    };
+    recorder.stop();
+  });
+}
+
+export function descargarAudioVoz(blob: Blob, filename = 'toma-voz.webm'): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+10/11 — src/utils/localVideoDb.ts
+Ts
+// IndexedDB Video Vault Storage for persistent local video management
+export interface StoredLocalVideo {
+  id: string;
+  fileName: string;
+  title: string;
+  blob?: Blob | File;
+  objectUrl?: string;
+  durationStr: string;
+  durationSeconds: number;
+  category: 'NOTICIAS' | 'CINE_CLASICO' | 'NOVELA' | 'REALITY_SHOW' | 'DOCUMENTAL' | 'DEPORTES' | 'MUSICAL' | 'PUBLICIDAD' | 'CULTURA' | 'ESPECIAL';
+  sponsor: string;
+  time: string;
+  dayOffset: number;
+  orderIndex: number;
+  createdAt: number;
+}
+
+const DB_NAME = 'CristalTvLocalVault_v1';
+const DB_VERSION = 1;
+const STORE_NAME = 'videos';
+
+// Open / initialize IndexedDB
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined' || !window.indexedDB) {
+      return reject(new Error('IndexedDB no está disponible en este navegador'));
+    }
+
+    const request = window.indexedDB.open(DB_NAME, DB_VERSION);
+
+    request.onupgradeneeded = (event) => {
+      const db = (event.target as IDBOpenDBRequest).result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        const store = db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+        store.createIndex('orderIndex', 'orderIndex', { unique: false });
+        store.createIndex('dayOffset', 'dayOffset', { unique: false });
+      }
+    };
+
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+// In-memory cache of object URLs to avoid memory leaks
+const objectUrlCache = new Map<string, string>();
+
+export async function getAllStoredVideos(): Promise<StoredLocalVideo[]> {
+  try {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const store = tx.objectStore(STORE_NAME);
+      const request = store.getAll();
+
+      request.onsuccess = () => {
+        const results = (request.result || []) as StoredLocalVideo[];
+        // Sort by dayOffset and then orderIndex
+        results.sort((a, b) => {
+          if (a.dayOffset !== b.dayOffset) return a.dayOffset - b.dayOffset;
+          return a.orderIndex - b.orderIndex;
+        });
+
+        // Recreate objectUrls for blobs if needed
+        const mapped = results.map((v) => {
+          if (v.blob) {
+            if (!objectUrlCache.has(v.id)) {
+              objectUrlCache.set(v.id, URL.createObjectURL(v.blob));
+            }
+            return {
+              ...v,
+              objectUrl: objectUrlCache.get(v.id),
+            };
+          }
+          return v;
+        });
+
+        resolve(mapped);
+      };
+
+      request.onerror = () => reject(request.error);
+    });
+  } catch (err) {
+    console.warn('Error reading from IndexedDB:', err);
+    return [];
+  }
+}
+
+export async function saveStoredVideo(video: StoredLocalVideo): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+
+    // Keep blob in storage, strip temporary objectUrl before persisting
+    const dataToSave = { ...video };
+    delete (dataToSave as any).objectUrl;
+
+    const req = store.put(dataToSave);
+    req.onsuccess = () => {
+      if (video.blob) {
+        if (!objectUrlCache.has(video.id)) {
+          objectUrlCache.set(video.id, URL.createObjectURL(video.blob));
+        }
+      }
+      resolve();
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function updateStoredVideo(id: string, updates: Partial<StoredLocalVideo>): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    const getReq = store.get(id);
+
+    getReq.onsuccess = () => {
+      const existing = getReq.result;
+      if (!existing) {
+        return resolve();
+      }
+      const updated = { ...existing, ...updates };
+      delete (updated as any).objectUrl;
+
+      const putReq = store.put(updated);
+      putReq.onsuccess = () => resolve();
+      putReq.onerror = () => reject(putReq.error);
+    };
+
+    getReq.onerror = () => reject(getReq.error);
+  });
+}
+
+export async function deleteStoredVideo(id: string): Promise<void> {
+  const db = await openDb();
+  if (objectUrlCache.has(id)) {
+    try {
+      URL.revokeObjectURL(objectUrlCache.get(id)!);
+    } catch (_) {}
+    objectUrlCache.delete(id);
+  }
+
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    const req = store.delete(id);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function clearAllStoredVideos(): Promise<void> {
+  // Revoke all memory object URLs
+  objectUrlCache.forEach((url) => {
+    try {
+      URL.revokeObjectURL(url);
+    } catch (_) {}
+  });
+  objectUrlCache.clear();
+
+  try {
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.clear();
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+  } catch (err) {
+    console.warn('Error clearing IndexedDB:', err);
+  }
+}
+
+export function getCachedVideoUrl(id: string): string | undefined {
+  return objectUrlCache.get(id);
+}
+11/11 — src/utils/canvasRenderer.ts
+Ts
+import { LayoutMode, LowerThirdConfig, SourceId } from '../types';
+import { dibujarMoscaGaldrTV } from '../components/GaldrTvLogo';
+import omegaLogoUrl from '../assets/images/omega_logo_1786769454829.jpg';
+import cristalLogoUrl from '../assets/images/cristal_tv_logo_1786858596787.jpg';
+
+const cristalLogoImg = new Image();
+cristalLogoImg.src = cristalLogoUrl;
+
+const omegaWatermarkImg = new Image();
+omegaWatermarkImg.src = omegaLogoUrl;
+
+// =========================================================================
+// BIO-QUANTUM CRISTABEL LIVING HEARTS ENGINE (PHYSICAL GLASSMORPHISM & CAUCHY DISPERSION)
+// =========================================================================
+export interface CristabelBioHeart {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  opacity: number;
+  colorType: 'magenta' | 'rose_gold' | 'opal_cyan' | 'amethyst' | 'champagne';
+  phase: number;
+  wobbleSpeed: number;
+  rot: number;
+  rotSpeed: number;
+  life: number;
+  maxLife: number;
+  sparkle: number;
+}
+
+let activeHearts: CristabelBioHeart[] = [];
+let floatingHeartsEnabled = true;
+let lastHeartSpawnTime = 0;
+
+export function setFloatingHeartsEnabled(enabled: boolean) {
+  floatingHeartsEnabled = enabled;
+}
+
+export function isFloatingHeartsEnabled(): boolean {
+  return floatingHeartsEnabled;
+}
+
+export function spawnCristabelHearts(count = 8, originX?: number, originY?: number) {
+  const colorTypes: CristabelBioHeart['colorType'][] = ['magenta', 'rose_gold', 'opal_cyan', 'amethyst', 'champagne'];
+  for (let i = 0; i < count; i++) {
+    const x = originX !== undefined ? originX + (Math.random() * 80 - 40) : Math.random() * 1200 + 40;
+    const y = originY !== undefined ? originY + (Math.random() * 60 - 30) : 680 + Math.random() * 40;
+    activeHearts.push({
+      x,
+      y,
+      vx: (Math.random() - 0.5) * 2.8,
+      vy: -1.2 - Math.random() * 2.5,
+      size: 14 + Math.random() * 22,
+      opacity: 0.85 + Math.random() * 0.15,
+      colorType: colorTypes[Math.floor(Math.random() * colorTypes.length)],
+      phase: Math.random() * Math.PI * 2,
+      wobbleSpeed: 0.02 + Math.random() * 0.04,
+      rot: (Math.random() - 0.5) * 0.4,
+      rotSpeed: (Math.random() - 0.5) * 0.02,
+      life: 0,
+      maxLife: 240 + Math.random() * 180,
+      sparkle: Math.random() * Math.PI * 2,
+    });
+  }
+  if (activeHearts.length > 80) {
+    activeHearts.splice(0, activeHearts.length - 80);
+  }
+}
+
+function updateAndDrawHearts(ctx: CanvasRenderingContext2D, width: number, height: number) {
+  if (!floatingHeartsEnabled && activeHearts.length === 0) return;
+
+  const now = performance.now();
+  // Ambient continuous generation of delicate crystal hearts
+  if (floatingHeartsEnabled && activeHearts.length < 22 && now - lastHeartSpawnTime > 450) {
+    lastHeartSpawnTime = now;
+    spawnCristabelHearts(1, Math.random() * (width - 160) + 80, height - 90);
+  }
+
+  for (let i = activeHearts.length - 1; i >= 0; i--) {
+    const h = activeHearts[i];
+    h.life++;
+    h.phase += h.wobbleSpeed;
+    h.sparkle += 0.08;
+    h.rot += h.rotSpeed;
+
+    // Fluid Navier-Stokes oscillation & upward drift
+    h.x += h.vx + Math.sin(h.phase) * 1.1;
+    h.y += h.vy;
+
+    // Soft border containment (Reversible hysteresis bounce)
+    if (h.x < 30) { h.x = 30; h.vx = Math.abs(h.vx) * 0.8; }
+    if (h.x > width - 30) { h.x = width - 30; h.vx = -Math.abs(h.vx) * 0.8; }
+
+    // Fade out near end of life or top edge
+    let currentAlpha = h.opacity;
+    if (h.y < 80) currentAlpha *= Math.max(0, h.y / 80);
+    if (h.life > h.maxLife - 60) currentAlpha *= (h.maxLife - h.life) / 60;
+
+    if (h.life >= h.maxLife || h.y < -40 || currentAlpha <= 0.01) {
+      activeHearts.splice(i, 1);
+      continue;
+    }
+
+    // DRAW LIVING CRYSTAL HEART
+    ctx.save();
+    ctx.translate(h.x, h.y);
+    ctx.rotate(h.rot + Math.sin(h.phase * 0.5) * 0.15);
+    ctx.globalAlpha = Math.max(0, Math.min(1, currentAlpha));
+
+    const s = h.size * (0.92 + Math.sin(h.phase * 2) * 0.08); // Subtle heartbeat elasticity
+
+    // Glassmorphic Cauchy spectral gradient
+    const grad = ctx.createRadialGradient(-s * 0.2, -s * 0.2, s * 0.1, 0, 0, s * 1.3);
+    if (h.colorType === 'magenta') {
+      grad.addColorStop(0, 'rgba(255, 230, 245, 0.95)');
+      grad.addColorStop(0.4, 'rgba(244, 114, 182, 0.7)');
+      grad.addColorStop(0.8, 'rgba(219, 39, 119, 0.5)');
+      grad.addColorStop(1, 'rgba(131, 24, 67, 0.2)');
+    } else if (h.colorType === 'rose_gold') {
+      grad.addColorStop(0, 'rgba(255, 245, 235, 0.95)');
+      grad.addColorStop(0.4, 'rgba(251, 191, 36, 0.65)');
+      grad.addColorStop(0.8, 'rgba(244, 63, 94, 0.5)');
+      grad.addColorStop(1, 'rgba(159, 18, 57, 0.2)');
+    } else if (h.colorType === 'opal_cyan') {
+      grad.addColorStop(0, 'rgba(235, 254, 255, 0.95)');
+      grad.addColorStop(0.4, 'rgba(56, 189, 248, 0.7)');
+      grad.addColorStop(0.8, 'rgba(168, 85, 247, 0.45)');
+      grad.addColorStop(1, 'rgba(14, 116, 144, 0.2)');
+    } else if (h.colorType === 'amethyst') {
+      grad.addColorStop(0, 'rgba(250, 232, 255, 0.95)');
+      grad.addColorStop(0.4, 'rgba(192, 132, 252, 0.7)');
+      grad.addColorStop(0.8, 'rgba(147, 51, 234, 0.5)');
+      grad.addColorStop(1, 'rgba(88, 28, 135, 0.2)');
+    } else {
+      // Champagne
+      grad.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+      grad.addColorStop(0.4, 'rgba(253, 224, 71, 0.65)');
+      grad.addColorStop(0.8, 'rgba(244, 114, 182, 0.45)');
+      grad.addColorStop(1, 'rgba(202, 138, 4, 0.2)');
+    }
+
+    // Outer Glow / Dispersion
+    ctx.shadowColor = h.colorType === 'opal_cyan' ? 'rgba(56, 189, 248, 0.6)' : 'rgba(244, 114, 182, 0.7)';
+    ctx.shadowBlur = 12;
+
+    // Draw Vector Path for Heart
+    ctx.beginPath();
+    ctx.moveTo(0, s * 0.4);
+    ctx.bezierCurveTo(-s * 0.9, -s * 0.2, -s * 0.9, -s * 0.9, 0, -s * 0.5);
+    ctx.bezierCurveTo(s * 0.9, -s * 0.9, s * 0.9, -s * 0.2, 0, s * 0.4);
+    ctx.closePath();
+
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // Refractive Glass Border (Cauchy edge)
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+    ctx.stroke();
+
+    // Specular Highlight Glint
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.35, -s * 0.55, s * 0.18, s * 0.08, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Star sparkle at tip
+    if (Math.sin(h.sparkle) > 0.6) {
+      const spSize = s * 0.25 * (Math.sin(h.sparkle) - 0.6) * 2.5;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(s * 0.25, -s * 0.6, spSize, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+}
+
+function getSourceLabel(id: SourceId): string {
+  switch (id) {
+    case 'cam1':
+      return 'CAM 1: ESTUDIO / MASTER';
+    case 'cam2':
+      return 'CAM 2: REPORTERO MÓVIL';
+    case 'external':
+      return 'SEÑAL 3: CANAL NOTICIAS / TV';
+    case 'media':
+      return 'SEÑAL 4: ARCHIVO LOCAL / ADS';
+    default:
+      return String(id).toUpperCase();
+  }
+}
+
+// Image Cache for LowerThird and Ads photos
+const mediaImageCache = new Map<string, HTMLImageElement>();
+function getOrLoadMediaImage(url: string): HTMLImageElement | null {
+  if (!url) return null;
+  let img = mediaImageCache.get(url);
+  if (!img) {
+    img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.src = url;
+    mediaImageCache.set(url, img);
+  }
+  return img.complete && img.naturalWidth > 0 ? img : null;
+}
+
+function drawMiniQRCode(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, text: string) {
+  ctx.save();
+  // White background rounded box
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.roundRect(x, y, size, size, 4);
+  ctx.fill();
+
+  ctx.strokeStyle = '#22c55e';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // High contrast stylized QR pattern
+  ctx.fillStyle = '#000000';
+  const margin = 3;
+  const s = size - margin * 2;
+  const cell = s / 7;
+
+  // 3 Corner finder patterns
+  // Top-left
+  ctx.fillRect(x + margin, y + margin, cell * 2.2, cell * 2.2);
+  ctx.clearRect(x + margin + cell * 0.5, y + margin + cell * 0.5, cell * 1.2, cell * 1.2);
+  ctx.fillRect(x + margin + cell * 0.8, y + margin + cell * 0.8, cell * 0.6, cell * 0.6);
+
+  // Top-right
+  ctx.fillRect(x + margin + s - cell * 2.2, y + margin, cell * 2.2, cell * 2.2);
+  ctx.clearRect(x + margin + s - cell * 1.7, y + margin + cell * 0.5, cell * 1.2, cell * 1.2);
+  ctx.fillRect(x + margin + s - cell * 1.4, y + margin + cell * 0.8, cell * 0.6, cell * 0.6);
+
+  // Bottom-left
+  ctx.fillRect(x + margin, y + margin + s - cell * 2.2, cell * 2.2, cell * 2.2);
+  ctx.clearRect(x + margin + cell * 0.5, y + margin + s - cell * 1.7, cell * 1.2, cell * 1.2);
+  ctx.fillRect(x + margin + cell * 0.8, y + margin + s - cell * 1.4, cell * 0.6, cell * 0.6);
+
+  // Data blocks
+  for (let r = 0; r < 7; r++) {
+    for (let c = 0; c < 7; c++) {
+      if ((r < 3 && c < 3) || (r < 3 && c > 3) || (r > 3 && c < 3)) continue;
+      const charCode = text ? text.charCodeAt((r * 7 + c) % text.length) : 65;
+      if ((charCode + r * 3 + c * 5) % 2 === 0) {
+        ctx.fillRect(x + margin + c * cell, y + margin + r * cell, cell * 0.85, cell * 0.85);
+      }
+    }
+  }
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Helper: Draw New Official CRISTAL TV Faceted Diamond Vector Logo
+// ---------------------------------------------------------------------------
+export function drawFacetedDiamondLogo(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+) {
+  ctx.save();
+  // Outer Diamond geometry
+  // Top center facet (table)
+  ctx.fillStyle = '#00b4d8';
+  ctx.beginPath();
+  ctx.moveTo(x + w * 0.25, y);
+  ctx.lineTo(x + w * 0.75, y);
+  ctx.lineTo(x + w * 0.65, y + h * 0.38);
+  ctx.lineTo(x + w * 0.35, y + h * 0.38);
+  ctx.closePath();
+  ctx.fill();
+
+  // Top left facet
+  ctx.fillStyle = '#0077b6';
+  ctx.beginPath();
+  ctx.moveTo(x, y + h * 0.38);
+  ctx.lineTo(x + w * 0.25, y);
+  ctx.lineTo(x + w * 0.35, y + h * 0.38);
+  ctx.closePath();
+  ctx.fill();
+
+  // Top right facet
+  ctx.fillStyle = '#48cae4';
+  ctx.beginPath();
+  ctx.moveTo(x + w * 0.75, y);
+  ctx.lineTo(x + w, y + h * 0.38);
+  ctx.lineTo(x + w * 0.65, y + h * 0.38);
+  ctx.closePath();
+  ctx.fill();
+
+  // Lower center facet
+  ctx.fillStyle = '#90e0ef';
+  ctx.beginPath();
+  ctx.moveTo(x + w * 0.35, y + h * 0.38);
+  ctx.lineTo(x + w * 0.65, y + h * 0.38);
+  ctx.lineTo(x + w * 0.5, y + h);
+  ctx.closePath();
+  ctx.fill();
+
+  // Lower left facet
+  ctx.fillStyle = '#0096c7';
+  ctx.beginPath();
+  ctx.moveTo(x, y + h * 0.38);
+  ctx.lineTo(x + w * 0.35, y + h * 0.38);
+  ctx.lineTo(x + w * 0.5, y + h);
+  ctx.closePath();
+  ctx.fill();
+
+  // Lower right facet
+  ctx.fillStyle = '#023e8a';
+  ctx.beginPath();
+  ctx.moveTo(x + w * 0.65, y + h * 0.38);
+  ctx.lineTo(x + w, y + h * 0.38);
+  ctx.lineTo(x + w * 0.5, y + h);
+  ctx.closePath();
+  ctx.fill();
+
+  // Crystal facet lines
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+  ctx.lineWidth = Math.max(0.8, w * 0.015);
+  ctx.beginPath();
+  ctx.moveTo(x, y + h * 0.38);
+  ctx.lineTo(x + w, y + h * 0.38);
+  ctx.moveTo(x + w * 0.35, y + h * 0.38);
+  ctx.lineTo(x + w * 0.5, y + h);
+  ctx.moveTo(x + w * 0.65, y + h * 0.38);
+  ctx.lineTo(x + w * 0.5, y + h);
+  ctx.moveTo(x + w * 0.25, y);
+  ctx.lineTo(x + w * 0.35, y + h * 0.38);
+  ctx.moveTo(x + w * 0.75, y);
+  ctx.lineTo(x + w * 0.65, y + h * 0.38);
+  ctx.stroke();
+
+  // Inset TV screen inside diamond
+  ctx.strokeStyle = '#00ffff';
+  ctx.lineWidth = Math.max(1.8, w * 0.045);
+  ctx.shadowColor = '#00ffff';
+  ctx.shadowBlur = 8;
+  ctx.beginPath();
+  ctx.roundRect(x + w * 0.26, y + h * 0.22, w * 0.48, h * 0.44, Math.max(2, w * 0.06));
+  ctx.stroke();
+
+  // Notch / stand
+  ctx.beginPath();
+  ctx.moveTo(x + w * 0.68, y + h * 0.5);
+  ctx.lineTo(x + w * 0.74, y + h * 0.5);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+interface RenderOptions {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  pgmSourceId: SourceId;
+  pvwSourceId: SourceId;
+  layoutMode: LayoutMode;
+  pipSourceId: SourceId;
+  sourcesMap: Map<SourceId, HTMLVideoElement | null>;
+  lowerThird: LowerThirdConfig;
+  tickerText: string;
+  tickerOffset: number;
+  showBugLogo: boolean;
+  stationName: string;
+  isPanicMode?: boolean;
+  commercialCountdown?: number;
+  ecuadorTimeStr?: string;
+  weatherText?: string;
+  showSafeAreas?: boolean;
+}
+
+export function renderProgramCanvas(options: RenderOptions) {
+  const {
+    canvas,
+    ctx,
+    pgmSourceId,
+    layoutMode,
+    pipSourceId,
+    sourcesMap,
+    lowerThird,
+    tickerText,
+    tickerOffset,
+    showBugLogo,
+    stationName,
+    isPanicMode = false,
+    commercialCountdown = 0,
+    ecuadorTimeStr,
+    weatherText = '❄️ NORDIC P₃₃ · 60 FPS',
+    showSafeAreas = false,
+  } = options;
+
+  const width = canvas.width;
+  const height = canvas.height;
+
+  // Clear Background
+  ctx.fillStyle = '#02040a';
+  ctx.fillRect(0, 0, width, height);
+
+  // IF EMERGENCY PANIC MODE IS ACTIVE, DRAW EMERGENCY STANDBY PLATE
+  if (isPanicMode) {
+    drawEmergencyPlate(ctx, width, height, ecuadorTimeStr);
+    return;
+  }
+
+  const primaryVideo = sourcesMap.get(pgmSourceId);
+  const secondaryVideo = sourcesMap.get(pipSourceId);
+
+  // 1. DRAW VIDEO LAYOUT
+  if (layoutMode === 'full') {
+    if (primaryVideo && primaryVideo.readyState >= 2) {
+      ctx.drawImage(primaryVideo, 0, 0, width, height);
+    } else {
+      drawNoSignal(ctx, width, height, `SEÑAL ${pgmSourceId.toUpperCase()} SINTONIZANDO...`);
+    }
+  } else if (layoutMode === 'split') {
+    // 50/50 Split Screen
+    const halfWidth = width / 2;
+    // Left Video
+    if (primaryVideo && primaryVideo.readyState >= 2) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, halfWidth - 2, height);
+      ctx.clip();
+      drawCoverVideo(ctx, primaryVideo, 0, 0, halfWidth - 2, height);
+      ctx.restore();
+    } else {
+      drawNoSignal(ctx, halfWidth - 2, height, `SEÑAL A`, 0, 0);
+    }
+
+    // Divider Line (Cyan & Emerald Cyber Glow)
+    ctx.fillStyle = '#00d2ff';
+    ctx.fillRect(halfWidth - 3, 0, 3, height);
+    ctx.fillStyle = '#00ff88';
+    ctx.fillRect(halfWidth, 0, 3, height);
+
+    // Right Video
+    if (secondaryVideo && secondaryVideo.readyState >= 2) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(halfWidth + 3, 0, halfWidth - 3, height);
+      ctx.clip();
+      drawCoverVideo(ctx, secondaryVideo, halfWidth + 3, 0, halfWidth - 3, height);
+      ctx.restore();
+    } else {
+      drawNoSignal(ctx, halfWidth - 3, height, `SEÑAL B (CALLE / EXTERNA)`, halfWidth + 3, 0);
+    }
+
+    // Split labels overlay
+    const primaryLabel = getSourceLabel(pgmSourceId);
+    const secondaryLabel = getSourceLabel(pipSourceId);
+    drawLabel(ctx, primaryLabel, 20, 40, '#00d2ff', '#000000');
+    drawLabel(ctx, secondaryLabel, halfWidth + 20, 40, '#00ff88', '#000000');
+  } else if (layoutMode === 'pip') {
+    // Main video full
+    if (primaryVideo && primaryVideo.readyState >= 2) {
+      ctx.drawImage(primaryVideo, 0, 0, width, height);
+    } else {
+      drawNoSignal(ctx, width, height, `SEÑAL PRINCIPAL (${getSourceLabel(pgmSourceId)})`);
+    }
+
+    // Picture-in-Picture window (Top Right)
+    const pipW = width * 0.32;
+    const pipH = height * 0.32;
+    const pipX = width - pipW - 30;
+    const pipY = 50;
+
+    // Cyber frame
+    ctx.fillStyle = '#050a14';
+    ctx.fillRect(pipX - 4, pipY - 4, pipW + 8, pipH + 8);
+    ctx.strokeStyle = '#00d2ff';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(pipX - 2, pipY - 2, pipW + 4, pipH + 4);
+
+    if (secondaryVideo && secondaryVideo.readyState >= 2) {
+      ctx.drawImage(secondaryVideo, pipX, pipY, pipW, pipH);
+    } else {
+      drawNoSignal(ctx, pipW, pipH, `REPORTERO`, pipX, pipY);
+    }
+    const secondaryLabel = getSourceLabel(pipSourceId);
+    drawLabel(ctx, secondaryLabel, pipX + 10, pipY + 25, '#00ff88', '#000000');
+  }
+
+  // COMMERCIAL COUNTDOWN OVERLAY (IF ON AIR HAS A TIMER)
+  if (commercialCountdown > 0) {
+    const timerW = 280;
+    const timerH = 50;
+    const timerX = 40;
+    const timerY = 40;
+
+    ctx.fillStyle = 'rgba(5, 10, 20, 0.95)';
+    ctx.fillRect(timerX, timerY, timerW, timerH);
+    ctx.strokeStyle = commercialCountdown <= 5 ? '#ef4444' : '#00d2ff';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(timerX, timerY, timerW, timerH);
+
+    ctx.fillStyle = commercialCountdown <= 5 ? '#ef4444' : '#00ff88';
+    ctx.fillRect(timerX, timerY, 8, timerH);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 12px monospace';
+    ctx.fillText('PAUSA COMERCIAL // RETORNO EN:', timerX + 16, timerY + 20);
+
+    ctx.fillStyle = commercialCountdown <= 5 ? '#ef4444' : '#00ff88';
+    ctx.font = '900 18px monospace';
+    ctx.fillText(`⏱️ 00:${commercialCountdown < 10 ? '0' + commercialCountdown : commercialCountdown} SEG`, timerX + 16, timerY + 41);
+  }
+
+  // =========================================================================
+  // 2. UNIFIED SINGLE AMPLIFIED BROADCAST RIBBON (CINTA ÚNICA AMPLIADA CON PRODUCTOS/FOTOS/QR)
+  // =========================================================================
+  // Una sola cinta ampliada de 108px de altura con 100% de opacidad y diseño de alta gama
+  const ribbonHeight = 108;
+  const ribbonY = height - ribbonHeight;
+
+  // Solid 100% Opacity Deep Velvet Gradient Background
+  const ribbonGrad = ctx.createLinearGradient(0, ribbonY, 0, height);
+  ribbonGrad.addColorStop(0, '#040714');
+  ribbonGrad.addColorStop(0.5, '#070c22');
+  ribbonGrad.addColorStop(1, '#03050d');
+  ctx.fillStyle = ribbonGrad;
+  ctx.fillRect(0, ribbonY, width, ribbonHeight);
+
+  // Metallic Circuit Top Glow Accent (Gold / Magenta / Cyan)
+  const borderGrad = ctx.createLinearGradient(0, ribbonY, width, ribbonY);
+  if (lowerThird.theme === 'gold' || lowerThird.priceTag) {
+    borderGrad.addColorStop(0, '#fbbf24');
+    borderGrad.addColorStop(0.3, '#f59e0b');
+    borderGrad.addColorStop(0.7, '#ec4899');
+    borderGrad.addColorStop(1, '#fbbf24');
+  } else {
+    borderGrad.addColorStop(0, '#00d2ff');
+    borderGrad.addColorStop(0.5, '#00ff88');
+    borderGrad.addColorStop(1, '#00d2ff');
+  }
+  ctx.fillStyle = borderGrad;
+  ctx.fillRect(0, ribbonY - 4, width, 4);
+
+  // --- SECCIÓN IZQUIERDA: LOGO Y BADGE DE GALDR TV NORDIC ---
+  const stationBadgeWidth = 250;
+  const stationGrad = ctx.createLinearGradient(0, ribbonY, stationBadgeWidth, ribbonY);
+  stationGrad.addColorStop(0, '#05080f');
+  stationGrad.addColorStop(1, '#0b1830');
+  ctx.fillStyle = stationGrad;
+  ctx.fillRect(0, ribbonY, stationBadgeWidth, ribbonHeight);
+
+  // Emblema geométrico nórdico + facetas Cristal Core
+  drawFacetedDiamondLogo(ctx, 14, ribbonY + 24, 72, 54);
+
+  // Official GALDR TV Typography in Ribbon
+  const ribbonTextGrad = ctx.createLinearGradient(96, ribbonY + 38, 240, ribbonY + 38);
+  ribbonTextGrad.addColorStop(0, '#fde68a');
+  ribbonTextGrad.addColorStop(0.55, '#f59e0b');
+  ribbonTextGrad.addColorStop(1, '#38bdf8');
+  ctx.fillStyle = ribbonTextGrad;
+  ctx.font = '900 17px "Cinzel", Georgia, serif';
+  ctx.shadowColor = 'rgba(245, 158, 11, 0.7)';
+  ctx.shadowBlur = 8;
+  ctx.fillText('GALDR TV', 96, ribbonY + 40);
+
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = '900 10px monospace';
+  ctx.fillText('NORDIC P₃₃ · CRISTAL CORE', 96, ribbonY + 58);
+
+  ctx.fillStyle = '#fde047';
+  ctx.font = 'bold 9.5px monospace';
+  ctx.fillText((lowerThird.location || 'NORDIC MCR · PAUTA ABIERTA').slice(0, 26), 96, ribbonY + 76);
+
+  // Divider Line
+  ctx.fillStyle = borderGrad;
+  ctx.fillRect(stationBadgeWidth, ribbonY, 3, ribbonHeight);
+
+  // --- SECCIÓN CENTRAL: PRODUCTO / FOTO / TITULARES / WHATSAPP ---
+  let contentStartX = stationBadgeWidth + 16;
+  const availableWidth = width - stationBadgeWidth - 280; // Reserve room for right QR/Catalog block
+
+  // Check if product image exists
+  const productImg = lowerThird.imageUrl ? getOrLoadMediaImage(lowerThird.imageUrl) : null;
+  if (productImg) {
+    const imgSize = 88;
+    const imgX = contentStartX;
+    const imgY = ribbonY + 10;
+
+    // Glowing Image Frame
+    ctx.save();
+    ctx.fillStyle = '#000000';
+    ctx.beginPath();
+    ctx.roundRect(imgX - 2, imgY - 2, imgSize + 4, imgSize + 4, 8);
+    ctx.fill();
+
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.roundRect(imgX, imgY, imgSize, imgSize, 6);
+    ctx.clip();
+    ctx.drawImage(productImg, imgX, imgY, imgSize, imgSize);
+    ctx.restore();
+
+    contentStartX += imgSize + 16;
+  }
+
+  // Row 1: Badges + Price Tag
+  let tagY = ribbonY + 28;
+  let currentTagX = contentStartX;
+
+  if (lowerThird.productBadge) {
+    const badgeText = lowerThird.productBadge.toUpperCase();
+    ctx.font = '900 11px monospace';
+    const bWidth = ctx.measureText(badgeText).width + 16;
+    ctx.fillStyle = '#db2777';
+    ctx.beginPath();
+    ctx.roundRect(currentTagX, tagY - 14, bWidth, 20, 4);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(badgeText, currentTagX + 8, tagY);
+    currentTagX += bWidth + 10;
+  }
+
+  if (lowerThird.priceTag) {
+    const priceText = `PRECIO: ${lowerThird.priceTag}`;
+    ctx.font = '900 13px "Arial Black", sans-serif';
+    const pWidth = ctx.measureText(priceText).width + 20;
+    ctx.fillStyle = '#059669';
+    ctx.beginPath();
+    ctx.roundRect(currentTagX, tagY - 15, pWidth, 22, 4);
+    ctx.fill();
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(priceText, currentTagX + 10, tagY + 1);
+    currentTagX += pWidth + 10;
+  }
+
+  // Row 2: Main Title (Headline / Product Name)
+  const titleText = lowerThird.enabled && lowerThird.title
+    ? lowerThird.title
+    : 'GALDR TV NORDIC · SEÑAL COMERCIAL EN VIVO';
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 22px "Arial Black", sans-serif';
+  ctx.fillText(titleText, contentStartX, ribbonY + 58);
+
+  // Row 3: Subtitle / WhatsApp / Marquee info
+  const subtitleText = lowerThird.enabled && lowerThird.subtitle
+    ? lowerThird.subtitle
+    : 'Sagas Eddas, Música Rúnica P₃₃ & Espacios Publicitarios para Marcas Nórdicas';
+
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = 'bold 13px monospace';
+  ctx.fillText(subtitleText, contentStartX, ribbonY + 84);
+
+  // --- SECCIÓN DERECHA: WHATSAPP DIRECTO + CÓDIGO QR ESCANEABLE ---
+  const rightBoxWidth = 260;
+  const rightBoxX = width - rightBoxWidth - 10;
+  const qrSize = 76;
+  const qrX = rightBoxX + rightBoxWidth - qrSize - 10;
+  const qrY = ribbonY + 16;
+
+  // WhatsApp & Catalog Box
+  const wsNumber = lowerThird.whatsapp || '+47 900 33 880';
+  const qrData = lowerThird.catalogUrl || `https://wa.me/${wsNumber.replace(/[^0-9]/g, '')}`;
+
+  // Mini QR code on screen
+  drawMiniQRCode(ctx, qrX, qrY, qrSize, qrData);
+
+  // Contact Info next to QR
+  const infoX = rightBoxX;
+  ctx.fillStyle = '#22c55e';
+  ctx.font = '900 12px "Arial Black", sans-serif';
+  ctx.fillText('📱 PEDIDOS WHATSAPP:', infoX, ribbonY + 34);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 14px monospace';
+  ctx.fillText(wsNumber, infoX, ribbonY + 54);
+
+  ctx.fillStyle = '#fde047';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.fillText('📷 ESCANEA EL QR EN VIVO', infoX, ribbonY + 76);
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '8px monospace';
+  ctx.fillText('CATÁLOGO & COMPRA DIRECTA', infoX, ribbonY + 90);
+
+  // =========================================================================
+  // 3. MAIN OFFICIAL STATION IDENTIFIER (TOP-RIGHT CORNER BUG ON CANVAS)
+  // Direct High-Resolution 1080p Canvas Rendering of GALDR TV Nordic Bug
+  // =========================================================================
+  if (showBugLogo) {
+    dibujarMoscaGaldrTV(ctx, width - 210, 24, true, performance.now() / 1000);
+  }
+
+  // =========================================================================
+  // 4. BIO-QUANTUM CRISTABEL LIVING HEARTS INJECTION
+  // =========================================================================
+  updateAndDrawHearts(ctx, width, height);
+
+  // =========================================================================
+  // 5. BROADCAST SAFE AREA OVERLAY (ACTION SAFE 90% & TITLE SAFE 80%)
+  // =========================================================================
+  if (showSafeAreas) {
+    ctx.save();
+    // Action Safe (90% - outer 5% margin)
+    const asX = width * 0.05;
+    const asY = height * 0.05;
+    const asW = width * 0.90;
+    const asH = height * 0.90;
+
+    ctx.strokeStyle = 'rgba(234, 179, 8, 0.7)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([8, 6]);
+    ctx.strokeRect(asX, asY, asW, asH);
+
+    ctx.fillStyle = '#eab308';
+    ctx.font = 'bold 11px monospace';
+    ctx.fillText('ACTION SAFE (90%)', asX + 10, asY + 16);
+
+    // Title Safe (80% - outer 10% margin)
+    const tsX = width * 0.10;
+    const tsY = height * 0.10;
+    const tsW = width * 0.80;
+    const tsH = height * 0.80;
+
+    ctx.strokeStyle = 'rgba(16, 185, 129, 0.8)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(tsX, tsY, tsW, tsH);
+
+    ctx.fillStyle = '#10b981';
+    ctx.fillText('TITLE SAFE (80%)', tsX + 10, tsY + 16);
+
+    // Center Crosshair
+    const cx = width / 2;
+    const cy = height / 2;
+    ctx.strokeStyle = 'rgba(0, 210, 255, 0.5)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(cx - 25, cy);
+    ctx.lineTo(cx + 25, cy);
+    ctx.moveTo(cx, cy - 25);
+    ctx.lineTo(cx, cy + 25);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+}
+
+function drawEmergencyPlate(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  timeStr?: string
+) {
+  // Deep cyber broadcast backdrop with cyan and emerald grid
+  ctx.fillStyle = '#02040a';
+  ctx.fillRect(0, 0, width, height);
+
+  // Animated background cyber grid
+  ctx.strokeStyle = 'rgba(236, 72, 153, 0.08)';
+  ctx.lineWidth = 1;
+  for (let x = 0; x < width; x += 50) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, height);
+    ctx.stroke();
+  }
+  for (let y = 0; y < height; y += 50) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(width, y);
+    ctx.stroke();
+  }
+
+  // Central Standby Card
+  const cardW = Math.min(840, width * 0.82);
+  const cardH = Math.min(380, height * 0.6);
+  const cardX = (width - cardW) / 2;
+  const cardY = (height - cardH) / 2;
+
+  ctx.fillStyle = 'rgba(8, 12, 26, 0.94)';
+  ctx.fillRect(cardX, cardY, cardW, cardH);
+
+  ctx.strokeStyle = 'rgba(244, 114, 182, 0.5)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(cardX, cardY, cardW, cardH);
+
+  // Top Header Banner
+  ctx.fillStyle = '#03172e';
+  ctx.fillRect(cardX, cardY, cardW, 48);
+
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = '900 16px "Cinzel", Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('ᚱ GALDR TV NORDIC // SEÑAL PROCEDURAL P₃₃ EN ESPERA', width / 2, cardY + 31);
+
+  // Cristal Faceted Diamond Vector Logo in Center
+  drawFacetedDiamondLogo(ctx, width / 2 - 50, cardY + 68, 100, 75);
+
+  // Clean Standby Text
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillText('CADENA NÓRDICA DE BIOPIXTELES P₃₃ & PAUTA COMERCIAL', width / 2, cardY + 180);
+
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = '900 14px monospace';
+  ctx.fillText('BLOQUES: SAGAS EDDAS • SKALD RECORDS • ROCK P₃₃ • ÆNGLISC', width / 2, cardY + 215);
+
+  ctx.fillStyle = '#fef08a';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillText('MOTOR BROADCAST CRISTAL TV COMMERCIAL CORE // 24/7', width / 2, cardY + 255);
+
+  // Executive info
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = 'bold 11px monospace';
+  ctx.fillText('PRIMER NODO COMERCIAL NORDIC · BIOPIXELES 3D + GOERTZEL SYNC', width / 2, cardY + 295);
+
+  // Live Clock
+  const currentTime = timeStr || new Date().toLocaleTimeString('es-ES');
+  ctx.fillStyle = '#00ff88';
+  ctx.font = '900 16px monospace';
+  ctx.fillText(`🕒 NORDIC MCR: ${currentTime}`, width / 2, cardY + 335);
+
+  ctx.fillStyle = '#64748b';
+  ctx.font = 'bold 11px sans-serif';
+  ctx.fillText('© GALDR TV NORDIC — MOTOR CRISTAL TV', width / 2, cardY + 365);
+
+  ctx.textAlign = 'left';
+}
+
+function drawNoSignal(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  label: string,
+  x = 0,
+  y = 0
+) {
+  ctx.save();
+  ctx.fillStyle = '#030712';
+  ctx.fillRect(x, y, w, h);
+
+  // Grid lines
+  ctx.strokeStyle = 'rgba(0, 210, 255, 0.12)';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < w; i += 40) {
+    ctx.beginPath();
+    ctx.moveTo(x + i, y);
+    ctx.lineTo(x + i, y + h);
+    ctx.stroke();
+  }
+
+  // Center text
+  ctx.fillStyle = '#00d2ff';
+  ctx.font = 'bold 20px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(label, x + w / 2, y + h / 2 - 10);
+
+  ctx.fillStyle = '#00ff88';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillText('SISTEMA SIMBIÓTICO EN ESPERA DE SEÑAL', x + w / 2, y + h / 2 + 20);
+
+  ctx.restore();
+}
+
+function drawCoverVideo(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLVideoElement,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+) {
+  const vw = img.videoWidth || 1280;
+  const vh = img.videoHeight || 720;
+  const scale = Math.max(w / vw, h / vh);
+  const nw = vw * scale;
+  const nh = vh * scale;
+  const nx = x + (w - nw) / 2;
+  const ny = y + (h - nh) / 2;
+  ctx.drawImage(img, nx, ny, nw, nh);
+}
+
+function drawLabel(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  bgColor: string,
+  textColor = '#ffffff'
+) {
+  ctx.save();
+  ctx.font = 'bold 13px monospace';
+  const tw = ctx.measureText(text).width + 20;
+
+  ctx.fillStyle = bgColor;
+  ctx.fillRect(x, y - 18, tw, 24);
+
+  ctx.fillStyle = textColor;
+  ctx.fillText(text, x + 10, y);
+  ctx.restore();
+}

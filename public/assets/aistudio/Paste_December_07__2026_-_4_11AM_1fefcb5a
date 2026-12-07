@@ -1,0 +1,2027 @@
+Aquí tienes la PARTE 3 (4 archivos): el motor completo de renderizado 3D/10D, shaders de piel con dispersión de Cauchy + SSS, sistema de 18,000 biopíxeles GPU y análisis espectral de lip-sync Zero-GC.
+1/4 — src/engine/ProceduralLipSync.ts
+Ts
+/**
+ * ProceduralLipSync.ts
+ * Análisis espectral FFT Zero-GC en 3 bandas anatómicas para articulación vocal 3D
+ * y detección de voz para Auto-Ducking automático en el Master Control Room (MCR).
+ */
+
+export interface LipSyncConfig {
+  fftSize?: number;          // Tamaño FFT (ej. 512 o 1024)
+  attackSpeed?: number;      // Velocidad de apertura (0.0 - 1.0)
+  releaseSpeed?: number;     // Velocidad de cierre (0.0 - 1.0)
+  noiseGate?: number;        // Umbral mínimo de energía (ej. 0.06)
+  gainMultiplier?: number;   // Sensibilidad de la voz
+}
+
+export interface VisemeState {
+  jawOpen: number;           // Graves (100 - 400 Hz)
+  mouthFunnel: number;       // Medios (400 - 2000 Hz)
+  mouthStretch: number;      // Sibilantes / Agudos (4000 - 8000 Hz)
+  isSpeaking: boolean;       // Bandera para Auto-Ducking de MCR
+  totalEnergy: number;       // Energía global para Biopíxeles y Fresnel
+}
+
+export class ProceduralLipSync {
+  private audioCtx: AudioContext;
+  private analyser: AnalyserNode;
+  private frequencyData: Uint8Array<ArrayBuffer>;
+  private binFrequencyStep: number;
+
+  private lowBins: [number, number];
+  private midBins: [number, number];
+  private highBins: [number, number];
+
+  private attack: number;
+  private release: number;
+  private gate: number;
+  private gainMult: number;
+
+  private state: VisemeState = {
+    jawOpen: 0,
+    mouthFunnel: 0,
+    mouthStretch: 0,
+    isSpeaking: false,
+    totalEnergy: 0,
+  };
+
+  constructor(audioCtx: AudioContext, config: LipSyncConfig = {}) {
+    this.audioCtx = audioCtx;
+    const fftSize = config.fftSize ?? 512;
+
+    this.attack = config.attackSpeed ?? 0.45;
+    this.release = config.releaseSpeed ?? 0.22;
+    this.gate = config.noiseGate ?? 0.06;
+    this.gainMult = config.gainMultiplier ?? 1.65;
+
+    this.analyser = this.audioCtx.createAnalyser();
+    this.analyser.fftSize = fftSize;
+    this.analyser.smoothingTimeConstant = 0.55;
+
+    // Buffer estático pre-asignado fuera del bucle de renderizado (Zero-GC)
+    this.frequencyData = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
+    this.binFrequencyStep = this.audioCtx.sampleRate / fftSize;
+
+    // Bandas anatómicas calibradas para español e inglés antiguo
+    this.lowBins = [
+      this.freqToBin(100),
+      this.freqToBin(400),
+    ];
+    this.midBins = [
+      this.freqToBin(400),
+      this.freqToBin(2000),
+    ];
+    this.highBins = [
+      this.freqToBin(4000),
+      this.freqToBin(8000),
+    ];
+  }
+
+  private freqToBin(freqHz: number): number {
+    const maxBin = this.analyser.frequencyBinCount - 1;
+    return Math.max(0, Math.min(maxBin, Math.round(freqHz / this.binFrequencyStep)));
+  }
+
+  private getBandEnergy(startBin: number, endBin: number): number {
+    if (endBin < startBin) return 0;
+    let sum = 0;
+    let count = 0;
+    for (let i = startBin; i <= endBin; i++) {
+      sum += this.frequencyData[i];
+      count++;
+    }
+    return count > 0 ? sum / (count * 255) : 0;
+  }
+
+  public getInputNode(): AnalyserNode {
+    return this.analyser;
+  }
+
+  public connectSource(source: AudioNode): void {
+    source.connect(this.analyser);
+  }
+
+  /**
+   * Actualiza los visemas sin asignaciones dinámicas de memoria (Zero-GC a 60 FPS).
+   */
+  public update(): VisemeState {
+    this.analyser.getByteFrequencyData(this.frequencyData);
+
+    const rawLow = this.getBandEnergy(this.lowBins[0], this.lowBins[1]);
+    const rawMid = this.getBandEnergy(this.midBins[0], this.midBins[1]);
+    const rawHigh = this.getBandEnergy(this.highBins[0], this.highBins[1]);
+
+    const targetJaw = rawLow > this.gate ? Math.min(1, rawLow * this.gainMult) : 0;
+    const targetFunnel = rawMid > this.gate * 0.85 ? Math.min(1, rawMid * (this.gainMult * 0.95)) : 0;
+    const targetStretch = rawHigh > this.gate * 0.65 ? Math.min(1, rawHigh * (this.gainMult * 1.15)) : 0;
+
+    this.state.jawOpen += (targetJaw - this.state.jawOpen) * (targetJaw > this.state.jawOpen ? this.attack : this.release);
+    this.state.mouthFunnel += (targetFunnel - this.state.mouthFunnel) * (targetFunnel > this.state.mouthFunnel ? this.attack : this.release);
+    this.state.mouthStretch += (targetStretch - this.state.mouthStretch) * (targetStretch > this.state.mouthStretch ? this.attack : this.release);
+
+    const energy = Math.min(
+      1,
+      this.state.jawOpen * 0.5 + this.state.mouthFunnel * 0.35 + this.state.mouthStretch * 0.25
+    );
+    this.state.totalEnergy = energy;
+    this.state.isSpeaking = energy > 0.085;
+
+    return this.state;
+  }
+
+  public getState(): VisemeState {
+    return this.state;
+  }
+
+  public reset(): void {
+    this.state.jawOpen = 0;
+    this.state.mouthFunnel = 0;
+    this.state.mouthStretch = 0;
+    this.state.isSpeaking = false;
+    this.state.totalEnergy = 0;
+  }
+}
+2/4 — src/engine/ProceduralSkinMaterial.ts
+Ts
+import * as THREE from 'three';
+
+/**
+ * ProceduralSkinMaterial.ts
+ * Extiende MeshStandardMaterial mediante onBeforeCompile para simular piel hiperrealista:
+ * - Wrapped Diffuse + Subsurface Scattering (SSS) térmico en zonas de perfil
+ * - Micro-relieve de poros procedurales en GLSL sin texturas externas
+ * - Halo Fresnel reactivo a la energía vocal (uVoiceEnergy)
+ * - Plano de disolución vertical coordinado con MorphogenesisTransition (uMorphProgress)
+ */
+
+export interface SkinMaterialOptions {
+  baseColor?: THREE.ColorRepresentation;
+  subsurfaceColor?: THREE.ColorRepresentation;
+  fresnelTint?: THREE.ColorRepresentation;
+  roughness?: number;
+  metalness?: number;
+  dissolveBounds?: [number, number];
+}
+
+export interface SkinShaderUniforms {
+  uTime: { value: number };
+  uMorphProgress: { value: number };
+  uVoiceEnergy: { value: number };
+  uViscosity: { value: number };
+  uSubsurfaceColor: { value: THREE.Color };
+  uFresnelTint: { value: THREE.Color };
+  uDissolveBounds: { value: THREE.Vector2 };
+}
+
+export class ProceduralSkinMaterial extends THREE.MeshStandardMaterial {
+  public readonly skinUniforms: SkinShaderUniforms;
+
+  constructor(options: SkinMaterialOptions = {}) {
+    super({
+      color: options.baseColor ?? 0xd8a48f,
+      roughness: options.roughness ?? 0.56,
+      metalness: options.metalness ?? 0.04,
+      envMapIntensity: 0.75,
+    });
+
+    const bounds = options.dissolveBounds ?? [-1.15, 1.15];
+
+    this.skinUniforms = {
+      uTime: { value: 0 },
+      uMorphProgress: { value: 0.15 },
+      uVoiceEnergy: { value: 0 },
+      uViscosity: { value: 1.1 },
+      uSubsurfaceColor: { value: new THREE.Color(options.subsurfaceColor ?? 0xc84b31) },
+      uFresnelTint: { value: new THREE.Color(options.fresnelTint ?? 0x00f0ff) },
+      uDissolveBounds: { value: new THREE.Vector2(bounds[0], bounds[1]) },
+    };
+
+    this.customProgramCacheKey = () => 'galdr_procedural_skin_sss_v3';
+
+    this.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.skinUniforms.uTime;
+      shader.uniforms.uMorphProgress = this.skinUniforms.uMorphProgress;
+      shader.uniforms.uVoiceEnergy = this.skinUniforms.uVoiceEnergy;
+      shader.uniforms.uViscosity = this.skinUniforms.uViscosity;
+      shader.uniforms.uSubsurfaceColor = this.skinUniforms.uSubsurfaceColor;
+      shader.uniforms.uFresnelTint = this.skinUniforms.uFresnelTint;
+      shader.uniforms.uDissolveBounds = this.skinUniforms.uDissolveBounds;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vGaldrLocalPos;
+          varying vec3 vGaldrWorldPos;
+          `
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vGaldrLocalPos = transformed;
+          vGaldrWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+          `
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform float uTime;
+          uniform float uMorphProgress;
+          uniform float uVoiceEnergy;
+          uniform float uViscosity;
+          uniform vec3 uSubsurfaceColor;
+          uniform vec3 uFresnelTint;
+          uniform vec2 uDissolveBounds;
+          varying vec3 vGaldrLocalPos;
+          varying vec3 vGaldrWorldPos;
+
+          float galdrSkinHash(vec3 p) {
+            p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3));
+            p *= 17.0;
+            return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+          }
+
+          float galdrProceduralPores(vec3 p) {
+            vec3 i = floor(p);
+            vec3 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            float n000 = galdrSkinHash(i + vec3(0.0, 0.0, 0.0));
+            float n100 = galdrSkinHash(i + vec3(1.0, 0.0, 0.0));
+            float n010 = galdrSkinHash(i + vec3(0.0, 1.0, 0.0));
+            float n110 = galdrSkinHash(i + vec3(1.0, 1.0, 0.0));
+            float n001 = galdrSkinHash(i + vec3(0.0, 0.0, 1.0));
+            float n101 = galdrSkinHash(i + vec3(1.0, 0.0, 1.0));
+            float n011 = galdrSkinHash(i + vec3(0.0, 1.0, 1.0));
+            float n111 = galdrSkinHash(i + vec3(1.0, 1.0, 1.0));
+            float nx00 = mix(n000, n100, f.x);
+            float nx10 = mix(n010, n110, f.x);
+            float nx01 = mix(n001, n101, f.x);
+            float nx11 = mix(n011, n111, f.x);
+            float nxy0 = mix(nx00, nx10, f.y);
+            float nxy1 = mix(nx01, nx11, f.y);
+            return mix(nxy0, nxy1, f.z);
+          }
+
+          // Ley 1: Ecuación de Dispersión Óptica de Cauchy n(λ) = A + B / λ²
+          vec3 galdrCauchyDispersion(float ndv, float tension) {
+            const float A = 1.471881;
+            const float B = 0.0210;
+            float nR = A + tension * 0.08 + B / (0.7000 * 0.7000);
+            float nG = A + tension * 0.08 + B / (0.5461 * 0.5461);
+            float nB = A + tension * 0.08 + B / (0.4358 * 0.4358);
+            float grazing = pow(1.0 - ndv, 3.2);
+            return vec3(
+              grazing * clamp((nR - 1.48) * 9.0, 0.0, 1.0),
+              grazing * clamp((nG - 1.48) * 10.5, 0.0, 1.0),
+              grazing * clamp((nB - 1.48) * 11.5, 0.0, 1.0)
+            );
+          }
+          `
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          float normHeight = clamp(
+            (vGaldrLocalPos.y - uDissolveBounds.x) / max(0.001, (uDissolveBounds.y - uDissolveBounds.x)),
+            0.0,
+            1.0
+          );
+          float macroPore = galdrProceduralPores(vGaldrLocalPos * 24.0);
+          float finePore = galdrProceduralPores(vGaldrLocalPos * 68.0);
+          float poreField = mix(macroPore, finePore, 0.42);
+          float microDetail = (poreField - 0.5) * 0.085;
+
+          // Calidez dérmica sutil en pómulos y puente nasal
+          float cheekMask = smoothstep(0.55, 0.0, length(vec2(abs(vGaldrLocalPos.x) - 0.28, vGaldrLocalPos.y - 0.06)));
+          diffuseColor.rgb = clamp(diffuseColor.rgb + microDetail + vec3(0.055, -0.008, -0.012) * cheekMask, 0.0, 1.0);
+
+          float viscoRipple = sin(vGaldrLocalPos.x * 5.0 + uTime * 2.2) * 0.025 * uViscosity;
+          float dissolveWave = mix(normHeight + viscoRipple, poreField, 0.28);
+          if (uMorphProgress > 0.015 && dissolveWave < uMorphProgress * 0.96) {
+            discard;
+          }
+          `
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+          float poreRough = galdrProceduralPores(vGaldrLocalPos * 52.0);
+          float tZoneSpec = smoothstep(0.45, 0.0, abs(vGaldrLocalPos.x)) * 0.11;
+          roughnessFactor = clamp(roughnessFactor + (poreRough - 0.5) * 0.16 - tZoneSpec, 0.24, 0.88);
+          `
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+          vec3 viewDirV = normalize(vViewPosition);
+          vec3 viewNorm = normalize(vNormal);
+          float ndv = clamp(dot(viewNorm, viewDirV), 0.0, 1.0);
+
+          // Wrapped Diffuse + Subsurface Scattering en bordes traslúcidos de rostro/orejas
+          float sssWrap = pow(1.0 - ndv, 2.0) * 0.46;
+          float dermalScatter = clamp((viewNorm.x * 0.35 + viewNorm.y * 0.25 + 0.55), 0.0, 1.0) * 0.18;
+          totalEmissiveRadiance += uSubsurfaceColor * (sssWrap + dermalScatter);
+
+          // Dispersión Cromática de Cauchy + Aura Fresnel rúnica reactiva a la voz
+          vec3 cauchyRgb = galdrCauchyDispersion(ndv, uViscosity * 0.15 + uVoiceEnergy * 0.35);
+          float fresnelRim = pow(1.0 - ndv, 3.0);
+          float voiceGlow = 0.24 + uVoiceEnergy * 1.15;
+          totalEmissiveRadiance += (uFresnelTint * fresnelRim + cauchyRgb * 0.42) * voiceGlow;
+
+          // Brillo en el frente de disolución de biopíxeles
+          float normH = clamp(
+            (vGaldrLocalPos.y - uDissolveBounds.x) / max(0.001, (uDissolveBounds.y - uDissolveBounds.x)),
+            0.0,
+            1.0
+          );
+          float poreVal = galdrProceduralPores(vGaldrLocalPos * 28.0);
+          float viscoRip = sin(vGaldrLocalPos.x * 5.0 + uTime * 2.2) * 0.025 * uViscosity;
+          float dWave = mix(normH + viscoRip, poreVal, 0.28);
+          float edgeBand = 1.0 - smoothstep(0.0, 0.09, abs(dWave - uMorphProgress * 0.96));
+          totalEmissiveRadiance += uFresnelTint * edgeBand * step(0.015, uMorphProgress) * (1.2 + uVoiceEnergy);
+          `
+        );
+    };
+  }
+
+  public updateUniforms(params: {
+    time?: number;
+    morphProgress?: number;
+    voiceEnergy?: number;
+    viscosity?: number;
+    skinColor?: THREE.ColorRepresentation;
+    subsurfaceColor?: THREE.ColorRepresentation;
+    fresnelTint?: THREE.ColorRepresentation;
+  }): void {
+    if (params.time !== undefined) this.skinUniforms.uTime.value = params.time;
+    if (params.morphProgress !== undefined) this.skinUniforms.uMorphProgress.value = params.morphProgress;
+    if (params.voiceEnergy !== undefined) this.skinUniforms.uVoiceEnergy.value = params.voiceEnergy;
+    if (params.viscosity !== undefined) this.skinUniforms.uViscosity.value = params.viscosity;
+    if (params.skinColor !== undefined) this.color.set(params.skinColor);
+    if (params.subsurfaceColor !== undefined) this.skinUniforms.uSubsurfaceColor.value.set(params.subsurfaceColor);
+    if (params.fresnelTint !== undefined) this.skinUniforms.uFresnelTint.value.set(params.fresnelTint);
+  }
+}
+3/4 — src/engine/MorphogenesisTransition.ts
+Ts
+import * as THREE from 'three';
+
+/**
+ * MorphogenesisTransition.ts
+ * Sistema de partículas GPU (Biopíxeles) con turbulencia Curl-Noise y siluetas SDF
+ * para transformar el rostro 3D en runas y símbolos nórdicos (runa_gar, runa_os, drakkar, yggdrasil).
+ */
+
+export type BiopixelSdfShape = 'runa_gar' | 'runa_os' | 'drakkar' | 'yggdrasil';
+
+export interface MorphogenesisOptions {
+  particleCount?: number;
+  edgeColor?: THREE.ColorRepresentation;
+  coreColor?: THREE.ColorRepresentation;
+  initialShape?: BiopixelSdfShape;
+  turbulence?: number;
+}
+
+export function computeSdfPoint(shape: BiopixelSdfShape, i: number, total: number): [number, number, number] {
+  const t = i / Math.max(1, total);
+  const angle = t * Math.PI * 2 * 13;
+
+  // Coordenada determinista libre de oscilación impredecible por frame
+  const jitterA = Math.sin(i * 12.9898) * 0.5;
+  const jitterB = Math.cos(i * 78.233) * 0.5;
+
+  if (shape === 'drakkar') {
+    const u = (t * 2 - 1) * 1.45;
+    if (i % 5 === 0) {
+      const h = ((i / 5) % 100) / 100;
+      return [
+        Math.sin(angle) * 0.45 * (1 - h * 0.3),
+        -0.1 + h * 1.45,
+        Math.cos(angle) * 0.12,
+      ];
+    }
+    const curveY = 0.45 * u * u - 0.55;
+    const widthZ = 0.35 * (1 - Math.abs(u) / 1.6);
+    return [u, curveY + jitterA * 0.12, Math.sin(angle) * Math.max(0.04, widthZ)];
+  }
+
+  if (shape === 'yggdrasil') {
+    if (t < 0.35) {
+      const y = -1.1 + (t / 0.35) * 1.3;
+      return [Math.cos(angle) * 0.18, y, Math.sin(angle) * 0.18];
+    }
+    const normT = Math.min(1, Math.max(0, (t - 0.35) / 0.65));
+    const phi = Math.acos(1 - 2 * normT);
+    const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+    const r = 0.95 + Math.sin(theta * 3) * 0.15;
+    return [
+      r * Math.sin(phi) * Math.cos(theta),
+      0.55 + r * Math.cos(phi) * 0.65,
+      r * Math.sin(phi) * Math.sin(theta) * 0.6,
+    ];
+  }
+
+  if (shape === 'runa_os') {
+    if (t < 0.5) {
+      return [-0.25 + jitterA * 0.08, -1.1 + (t / 0.5) * 2.2, jitterB * 0.08];
+    }
+    const branch = t < 0.75 ? (t - 0.5) / 0.25 : (t - 0.75) / 0.25;
+    const yOff = t < 0.75 ? 0.85 : 0.35;
+    return [-0.25 + branch * 0.95, yOff - branch * 0.55, jitterB * 0.1];
+  }
+
+  // Default: 'runa_gar' (ᚸ — Lanza sagrada)
+  if (t < 0.4) {
+    // Mástil vertical
+    return [jitterA * 0.07, -1.2 + (t / 0.4) * 2.4, jitterB * 0.07];
+  }
+  if (t < 0.7) {
+    // Cruz diagonal / punta de lanza superior
+    const s = (t - 0.4) / 0.3;
+    const x = (s - 0.5) * 1.35;
+    const y = 0.25 + (0.5 - Math.abs(s - 0.5)) * 1.15;
+    return [x, y, jitterA * 0.08];
+  }
+  // Anillo inferior / rombo de la runa Gar
+  const ringT = ((t - 0.7) / 0.3) * Math.PI * 2;
+  return [
+    Math.cos(ringT) * 0.52,
+    -0.25 + Math.sin(ringT) * 0.52,
+    jitterB * 0.09,
+  ];
+}
+
+export class MorphogenesisTransition {
+  public readonly points: THREE.Points;
+  public readonly material: THREE.ShaderMaterial;
+  public readonly geometry: THREE.BufferGeometry;
+  private readonly particleCount: number;
+  private activeShape: BiopixelSdfShape;
+
+  constructor(sourceGeometry: THREE.BufferGeometry, options: MorphogenesisOptions = {}) {
+    this.particleCount = options.particleCount ?? 18000;
+    this.activeShape = options.initialShape ?? 'runa_gar';
+
+    const positions = new Float32Array(this.particleCount * 3);
+    const targetSdf = new Float32Array(this.particleCount * 3);
+    const seeds = new Float32Array(this.particleCount);
+
+    const posAttr = sourceGeometry.getAttribute('position');
+    const vCount = posAttr ? posAttr.count : 0;
+
+    for (let i = 0; i < this.particleCount; i++) {
+      if (posAttr && vCount > 0) {
+        const idx = Math.floor((i / this.particleCount) * vCount) % vCount;
+        positions[i * 3] = posAttr.getX(idx) + (Math.random() - 0.5) * 0.08;
+        positions[i * 3 + 1] = posAttr.getY(idx) + (Math.random() - 0.5) * 0.08;
+        positions[i * 3 + 2] = posAttr.getZ(idx) + (Math.random() - 0.5) * 0.08;
+      } else {
+        const phi = Math.acos(1 - 2 * ((i + 0.5) / this.particleCount));
+        const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+        positions[i * 3] = Math.sin(phi) * Math.cos(theta) * 0.78;
+        positions[i * 3 + 1] = Math.cos(phi) * 0.96;
+        positions[i * 3 + 2] = Math.sin(phi) * Math.sin(theta) * 0.78;
+      }
+
+      const sdfP = computeSdfPoint(this.activeShape, i, this.particleCount);
+      targetSdf[i * 3] = sdfP[0];
+      targetSdf[i * 3 + 1] = sdfP[1];
+      targetSdf[i * 3 + 2] = sdfP[2];
+
+      seeds[i] = Math.random();
+    }
+
+    this.geometry = new THREE.BufferGeometry();
+    this.geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.geometry.setAttribute('aTargetSdf', new THREE.BufferAttribute(targetSdf, 3));
+    this.geometry.setAttribute('aRandomSeed', new THREE.BufferAttribute(seeds, 1));
+
+    const densityScale = this.particleCount >= 10000 ? 0.62 : 1.0;
+
+    this.material = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uMorphProgress: { value: 0.22 },
+        uVoiceEnergy: { value: 0 },
+        uTurbulence: { value: options.turbulence ?? 1.1 },
+        uDensityScale: { value: densityScale },
+        uEdgeColor: { value: new THREE.Color(options.edgeColor ?? 0x00f0ff) },
+        uCoreColor: { value: new THREE.Color(options.coreColor ?? 0x00f0ff) },
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      vertexShader: `
+        attribute vec3 aTargetSdf;
+        attribute float aRandomSeed;
+        uniform float uTime;
+        uniform float uMorphProgress;
+        uniform float uVoiceEnergy;
+        uniform float uTurbulence;
+        uniform float uDensityScale;
+        varying float vAlpha;
+        varying float vMix;
+
+        vec3 pseudoCurl(vec3 p) {
+          float x = sin(p.y * 2.2 + uTime * 1.4) + cos(p.z * 1.9 - uTime * 1.1);
+          float y = sin(p.z * 2.4 + uTime * 1.2) + cos(p.x * 1.8 + uTime * 1.5);
+          float z = sin(p.x * 1.7 - uTime * 1.3) + cos(p.y * 2.1 + uTime * 1.0);
+          return vec3(x, y, z) * 0.22;
+        }
+
+        void main() {
+          float heightFactor = clamp((position.y + 1.1) * 0.45, 0.0, 1.0);
+          float thresh = mix(heightFactor, aRandomSeed, 0.45);
+          float act = smoothstep(thresh - 0.18, thresh + 0.24, uMorphProgress);
+
+          // Partículas en suspensión espacial que convergen con ruido rotacional Curl Noise
+          vec3 suspensionOffset = vec3(
+            sin(aRandomSeed * 19.7 + uTime * 0.45),
+            cos(aRandomSeed * 13.3 - uTime * 0.38),
+            sin(aRandomSeed * 27.1 + uTime * 0.52)
+          ) * (0.32 * (1.0 - act) * uTurbulence);
+
+          vec3 curl = pseudoCurl(position * 2.3 + aRandomSeed * 4.0) * uTurbulence * sin(act * 3.14159);
+          vec3 pos = mix(position + suspensionOffset, aTargetSdf, pow(act, 1.2)) + curl;
+          pos *= (1.0 + uVoiceEnergy * 0.14);
+
+          vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = (mix(1.9, 4.2, aRandomSeed) + uVoiceEnergy * 3.2) * uDensityScale * (4.0 / max(1.0, -mv.z));
+          vAlpha = smoothstep(0.01, 0.12, uMorphProgress + 0.08) * (0.42 + 0.48 * sin(uTime * 2.8 + aRandomSeed * 6.2831));
+          vMix = act;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uEdgeColor;
+        uniform vec3 uCoreColor;
+        varying float vAlpha;
+        varying float vMix;
+
+        void main() {
+          vec2 uv = gl_PointCoord - vec2(0.5);
+          float d = length(uv);
+          if (d > 0.5) discard;
+          float glow = pow(1.0 - d * 2.0, 2.0);
+          vec3 col = mix(uEdgeColor, uCoreColor, vMix * 0.82);
+          gl_FragColor = vec4(col, glow * vAlpha * 0.72);
+        }
+      `,
+    });
+
+    this.points = new THREE.Points(this.geometry, this.material);
+    this.points.frustumCulled = false;
+  }
+
+  public getParticleCount(): number {
+    return this.particleCount;
+  }
+
+  public setSdfTarget(shape: BiopixelSdfShape): void {
+    if (shape === this.activeShape) return;
+    this.activeShape = shape;
+    const attr = this.geometry.getAttribute('aTargetSdf') as THREE.BufferAttribute;
+    for (let i = 0; i < this.particleCount; i++) {
+      const p = computeSdfPoint(shape, i, this.particleCount);
+      attr.setXYZ(i, p[0], p[1], p[2]);
+    }
+    attr.needsUpdate = true;
+  }
+
+  public getSdfTarget(): BiopixelSdfShape {
+    return this.activeShape;
+  }
+
+  public update(params: {
+    time: number;
+    morphProgress: number;
+    voiceEnergy: number;
+    turbulence?: number;
+    coreColor?: THREE.ColorRepresentation;
+    edgeColor?: THREE.ColorRepresentation;
+  }): void {
+    this.material.uniforms.uTime.value = params.time;
+    this.material.uniforms.uMorphProgress.value = params.morphProgress;
+    this.material.uniforms.uVoiceEnergy.value = params.voiceEnergy;
+    if (params.turbulence !== undefined) {
+      this.material.uniforms.uTurbulence.value = params.turbulence;
+    }
+    if (params.coreColor !== undefined) {
+      this.material.uniforms.uCoreColor.value.set(params.coreColor);
+    }
+    if (params.edgeColor !== undefined) {
+      this.material.uniforms.uEdgeColor.value.set(params.edgeColor);
+    }
+  }
+
+  /**
+   * Enlaza de forma segura cualquier MeshStandardMaterial externo preservando su onBeforeCompile previo.
+   */
+  public bindToSkinMaterial(material: THREE.MeshStandardMaterial): void {
+    const previousOnBeforeCompile = material.onBeforeCompile;
+    material.onBeforeCompile = (shader, renderer) => {
+      if (typeof previousOnBeforeCompile === 'function') {
+        previousOnBeforeCompile.call(material, shader, renderer);
+      }
+      shader.uniforms.uMorphProgress = this.material.uniforms.uMorphProgress;
+    };
+    material.needsUpdate = true;
+  }
+
+  public dispose(): void {
+    this.geometry.dispose();
+    this.material.dispose();
+  }
+}
+4/4 — src/engine/EstudioCinematograficoEngine.ts
+Ts
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { ProceduralLipSync, VisemeState } from './ProceduralLipSync';
+import { ProceduralSkinMaterial } from './ProceduralSkinMaterial';
+import { MorphogenesisTransition, BiopixelSdfShape } from './MorphogenesisTransition';
+import { AcousticCodeModem, BiopixelCommand } from '../utils/AcousticCodeModem';
+import { buscarRunaPorGlifo, RUNAS_33 } from '../data/runas33';
+import { PRESETS_INSTRUMENTOS, tocarInstrumento } from '../utils/galdrAudio';
+import { GaldrProductionPackage, GaldrScene } from '../types/galdrProduction';
+
+/**
+ * EstudioCinematograficoEngine.ts
+ * Motor 3D + DSP Audio unificado del Estudio Cinematográfico Procedural de GALDR TV.
+ * - Inicializa escena Three.js con RoomEnvironment (PMREM), rig de 3 luces cálido/frío y avatar compuesto.
+ * - Integra ProceduralSkinMaterial (SSS + poros + Fresnel vocal + disolución).
+ * - Integra MorphogenesisTransition (18,000 biopíxeles GPU con Curl Noise y objetivos SDF).
+ * - Integra ProceduralLipSync (3 bandas FFT Zero-GC) + MCR Auto-Ducking automático.
+ * - Integra AcousticCodeModem (FSK ultrasónico de 4 bits) para que la música dirija la escena 3D.
+ */
+
+export const P33_BASE_HZ = 163516 / 625; // 261.6256 Hz
+
+export type CameraPresetMode = 'primer_plano' | 'plano_medio' | 'panoramica_runica';
+
+export interface RunicChordPayload {
+  id: string;
+  label: string;
+  freqsHz: number[];
+  dissolveHex: string;
+  coreHex: string;
+  viscosity: number;
+  morphTarget: number;
+  sdfShape: BiopixelSdfShape;
+  fskCommand: BiopixelCommand;
+}
+
+export interface StudioEngineConfig {
+  container: HTMLElement;
+  particleCount?: number;
+  initialSkinHex?: string;
+  initialFresnelHex?: string;
+  initialMorph?: number;
+  initialTurbulence?: number;
+  initialSdf?: BiopixelSdfShape;
+  onTelemetry?: (snapshot: StudioTelemetrySnapshot) => void;
+}
+
+export interface StudioTelemetrySnapshot {
+  fps: number;
+  frameComputeMs: number;
+  particleCount: number;
+  baseFreqHz: number;
+  morphProgress: number;
+  turbulence: number;
+  sdfShape: BiopixelSdfShape;
+  cameraMode: CameraPresetMode;
+  viseme: VisemeState;
+  duckingPercent: number;
+  activeChordLabel: string;
+  dissolveHex: string;
+  lastModemCommand: BiopixelCommand | null;
+  modemPacketCount: number;
+  isAudioReady: boolean;
+  isContextLost: boolean;
+}
+
+interface PhonemeFormant {
+  f1: number;
+  f2: number;
+  f3: number;
+  dur: number;
+  fric?: boolean;
+  noise?: number;
+  pause?: boolean;
+}
+
+const PHONEME_FORMANTS: Record<string, PhonemeFormant> = {
+  a: { f1: 730, f2: 1090, f3: 2440, dur: 0.11 },
+  e: { f1: 530, f2: 1840, f3: 2480, dur: 0.10 },
+  i: { f1: 270, f2: 2290, f3: 3010, dur: 0.10 },
+  o: { f1: 570, f2: 840, f3: 2410, dur: 0.11 },
+  u: { f1: 300, f2: 870, f3: 2240, dur: 0.11 },
+  æ: { f1: 660, f2: 1720, f3: 2410, dur: 0.11 },
+  y: { f1: 320, f2: 1650, f3: 2250, dur: 0.10 },
+  s: { f1: 300, f2: 1600, f3: 2600, dur: 0.10, fric: true, noise: 6000 },
+  f: { f1: 320, f2: 1200, f3: 2400, dur: 0.09, fric: true, noise: 3800 },
+  þ: { f1: 350, f2: 1400, f3: 2500, dur: 0.10, fric: true, noise: 4800 },
+  ð: { f1: 350, f2: 1400, f3: 2500, dur: 0.09, fric: true, noise: 4500 },
+  h: { f1: 500, f2: 1500, f3: 2500, dur: 0.08, fric: true, noise: 2200 },
+  r: { f1: 420, f2: 1300, f3: 1650, dur: 0.08 },
+  l: { f1: 380, f2: 1050, f3: 2650, dur: 0.08 },
+  m: { f1: 280, f2: 900, f3: 2200, dur: 0.08 },
+  n: { f1: 290, f2: 1350, f3: 2450, dur: 0.08 },
+  ' ': { f1: 400, f2: 1200, f3: 2400, dur: 0.12, pause: true },
+};
+
+// Detección de renderizado WebGL por software para ajustar costo sin alterar la escena
+function detectSoftwareWebGL(): boolean {
+  try {
+    const probeCanvas = document.createElement('canvas');
+    const gl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return false;
+  }
+}
+
+export class EstudioCinematograficoEngine {
+  private container: HTMLElement;
+  private isSoftwareGl: boolean;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private envRenderTarget: THREE.WebGLRenderTarget;
+
+  // Jerarquía compuesta del Avatar 3D y Escenario 10D
+  private studioStageGroup: THREE.Group;
+  private avatarGroup: THREE.Group;
+  private headGeo: THREE.SphereGeometry;
+  private headMesh: THREE.Mesh;
+  private browMesh: THREE.Mesh;
+  private noseMesh: THREE.Mesh;
+  private jawGroup: THREE.Group;
+  private mouthRing: THREE.Mesh;
+  private upperLipMesh: THREE.Mesh;
+  private mouthCavityMesh: THREE.Mesh;
+  private leftEyeGroup: THREE.Group;
+  private rightEyeGroup: THREE.Group;
+  private leftEyelid: THREE.Mesh;
+  private rightEyelid: THREE.Mesh;
+  private neckMesh: THREE.Mesh;
+  private collarMesh: THREE.Mesh;
+  private mantleMesh: THREE.Mesh;
+  private runicRingMesh: THREE.Mesh;
+  private outerRunicRingMesh: THREE.Mesh;
+  private armorMaterial: THREE.MeshStandardMaterial;
+  private scleraMaterial: THREE.MeshStandardMaterial;
+  private irisMaterial: THREE.MeshStandardMaterial;
+  private pupilMaterial: THREE.MeshStandardMaterial;
+  private corneaMaterial: THREE.MeshPhysicalMaterial;
+  private oralCavityMaterial: THREE.MeshStandardMaterial;
+  private stageFloorMaterial: THREE.MeshStandardMaterial;
+  private ringMaterial: THREE.MeshStandardMaterial;
+  private outerRingMaterial: THREE.MeshStandardMaterial;
+
+  // Shaders y partículas
+  private skinMaterial: ProceduralSkinMaterial;
+  private morphogenesis: MorphogenesisTransition;
+
+  // Estado cinemático y de morfología (cero alocaciones en bucle)
+  private morphTarget = 0.22;
+  private morphCurrent = 0.22;
+  private turbulence = 1.1;
+  private dissolveHex = '#00f0ff';
+  private activeChordLabel = 'Base P₃₃ · 261.6256 Hz';
+  private cameraMode: CameraPresetMode = 'primer_plano';
+  private dragOrbit = { active: false, lastX: 0, yaw: 0 };
+  private walkWaveImpulse = 0;
+
+  // Web Audio + LipSync + Módem Acústico FSK
+  private audioCtx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private musicBusGain: GainNode | null = null;
+  private voiceBusGain: GainNode | null = null;
+  private rockDriveCurve: Float32Array<ArrayBuffer> | null = null;
+  private broadcastAudioDest: MediaStreamAudioDestinationNode | null = null;
+  private lipSync: ProceduralLipSync | null = null;
+  private acousticModem: AcousticCodeModem | null = null;
+  private musicAnalyser: AnalyserNode | null = null;
+  private musicFreqData: Uint8Array<ArrayBuffer> | null = null;
+  private duckingPercent = 0;
+  private speechTimers: number[] = [];
+  private productionTimers: number[] = [];
+  private isProductionPlaying = false;
+
+  // Ciclo de vida y telemetría
+  private resizeObserver: ResizeObserver;
+  private frameId = 0;
+  private isDisposed = false;
+  private isContextLost = false;
+  private lastTickTime = performance.now();
+  private lastTelemetryEmit = 0;
+  private fpsSmoothed = 60;
+  private computeMsSmoothed = 0.24;
+  private onTelemetry?: (snapshot: StudioTelemetrySnapshot) => void;
+
+  // Event listeners guardados para limpieza exacta
+  private handlePointerDownBound: (e: PointerEvent) => void;
+  private handlePointerUpBound: () => void;
+  private handlePointerMoveBound: (e: PointerEvent) => void;
+  private handleContextLostBound: (e: Event) => void;
+  private handleContextRestoredBound: () => void;
+
+  constructor(config: StudioEngineConfig) {
+    this.container = config.container;
+    this.onTelemetry = config.onTelemetry;
+    this.morphTarget = config.initialMorph ?? 0.22;
+    this.morphCurrent = this.morphTarget;
+    this.turbulence = config.initialTurbulence ?? 1.1;
+    this.dissolveHex = config.initialFresnelHex ?? '#00f0ff';
+
+    this.isSoftwareGl = detectSoftwareWebGL();
+
+    // 1. Configurar Renderer PBR
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      alpha: false,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: true,
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const width = Math.max(320, this.container.clientWidth || 640);
+    const height = Math.max(240, this.container.clientHeight || 400);
+    this.renderer.setSize(width, height, false);
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.cursor = 'grab';
+
+    this.container.innerHTML = '';
+    this.container.appendChild(this.renderer.domElement);
+
+    // 2. Escena, Niebla de Horizonte y Entorno de Estudio (PMREM + RoomEnvironment)
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#05080f');
+    this.scene.fog = new THREE.FogExp2('#05080f', 0.085);
+
+    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    this.envRenderTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
+    pmremGenerator.dispose();
+
+    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100);
+    this.camera.position.set(0, 0.08, 4.1);
+
+    // 3. Rig de Iluminación de 3 Puntos (Cálido Key + Frío Sky/Ground + Rim Galdr)
+    const hemiLight = new THREE.HemisphereLight(0x88ccff, 0x1e130c, 0.72);
+    this.scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight(0xfff1de, 1.85);
+    keyLight.position.set(2.8, 3.4, 3.6);
+    if (!this.isSoftwareGl) {
+      keyLight.castShadow = true;
+      keyLight.shadow.mapSize.set(1024, 1024);
+      keyLight.shadow.camera.near = 0.5;
+      keyLight.shadow.camera.far = 14;
+      keyLight.shadow.camera.left = -2.5;
+      keyLight.shadow.camera.right = 2.5;
+      keyLight.shadow.camera.top = 2.5;
+      keyLight.shadow.camera.bottom = -2.5;
+      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.normalBias = 0.02;
+    }
+    this.scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0x00f0ff, 1.55);
+    rimLight.position.set(-3.0, 1.6, -2.5);
+    this.scene.add(rimLight);
+
+    const warmBackFill = new THREE.PointLight(0xff8c42, 1.1, 10, 1.8);
+    warmBackFill.position.set(1.8, -0.4, -2.1);
+    this.scene.add(warmBackFill);
+
+    // 4. Material PBR de Piel SSS con Dispersión de Cauchy y aura Fresnel cian (#00f0ff)
+    this.skinMaterial = new ProceduralSkinMaterial({
+      baseColor: config.initialSkinHex ?? '#d8a48f',
+      subsurfaceColor: '#c84b31',
+      fresnelTint: this.dissolveHex,
+      roughness: 0.56,
+      metalness: 0.04,
+      dissolveBounds: [-1.15, 1.15],
+    });
+    this.skinMaterial.updateUniforms({
+      morphProgress: this.morphCurrent,
+      viscosity: this.turbulence,
+    });
+
+    // Materiales anatómicos y de estudio de alta fidelidad
+    this.armorMaterial = new THREE.MeshStandardMaterial({
+      color: '#16202d',
+      roughness: 0.26,
+      metalness: 0.85,
+      envMapIntensity: 1.3,
+    });
+    this.scleraMaterial = new THREE.MeshStandardMaterial({
+      color: '#e9e4dc',
+      roughness: 0.22,
+      metalness: 0.02,
+      envMapIntensity: 0.9,
+    });
+    this.irisMaterial = new THREE.MeshStandardMaterial({
+      color: '#1b5f70',
+      roughness: 0.18,
+      metalness: 0.12,
+      emissive: new THREE.Color('#006b7a'),
+      emissiveIntensity: 0.36,
+    });
+    this.pupilMaterial = new THREE.MeshStandardMaterial({
+      color: '#04060a',
+      roughness: 0.08,
+      metalness: 0.05,
+    });
+    this.corneaMaterial = new THREE.MeshPhysicalMaterial({
+      color: '#ffffff',
+      roughness: 0.03,
+      metalness: 0.0,
+      transmission: 0.88,
+      transparent: true,
+      opacity: 0.38,
+      ior: 1.4,
+      reflectivity: 0.95,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      envMapIntensity: 2.2,
+    });
+    this.oralCavityMaterial = new THREE.MeshStandardMaterial({
+      color: '#21090c',
+      roughness: 0.72,
+      metalness: 0.0,
+    });
+    this.stageFloorMaterial = new THREE.MeshStandardMaterial({
+      color: '#080e1a',
+      roughness: 0.24,
+      metalness: 0.76,
+      envMapIntensity: 1.1,
+    });
+    this.ringMaterial = new THREE.MeshStandardMaterial({
+      color: this.dissolveHex,
+      roughness: 0.24,
+      metalness: 0.9,
+      emissive: new THREE.Color(this.dissolveHex),
+      emissiveIntensity: 0.48,
+    });
+    this.outerRingMaterial = new THREE.MeshStandardMaterial({
+      color: '#f59e0b',
+      roughness: 0.32,
+      metalness: 0.88,
+      emissive: new THREE.Color('#9a5b08'),
+      emissiveIntensity: 0.26,
+    });
+
+    // 4b. Escenario físico del Estudio 10D (pedestal reflectante + anillo de suelo)
+    this.studioStageGroup = new THREE.Group();
+    const floorGeo = new THREE.CylinderGeometry(3.4, 3.6, 0.14, 64);
+    const floorMesh = new THREE.Mesh(floorGeo, this.stageFloorMaterial);
+    floorMesh.position.set(0, -1.64, -0.15);
+    floorMesh.receiveShadow = !this.isSoftwareGl;
+    this.studioStageGroup.add(floorMesh);
+
+    const floorRingGeo = new THREE.TorusGeometry(2.15, 0.015, 10, 72);
+    floorRingGeo.rotateX(Math.PI * 0.5);
+    const floorRingMesh = new THREE.Mesh(floorRingGeo, this.ringMaterial);
+    floorRingMesh.position.set(0, -1.56, -0.15);
+    this.studioStageGroup.add(floorRingMesh);
+    this.scene.add(this.studioStageGroup);
+
+    // 5. Ensamblaje Compuesto del Avatar 3D (anatomía multicapa + contraste PBR)
+    this.avatarGroup = new THREE.Group();
+    this.scene.add(this.avatarGroup);
+
+    // 5a. Cráneo y rostro principal
+    this.headGeo = new THREE.SphereGeometry(0.76, 48, 40);
+    this.headGeo.scale(0.84, 1.12, 0.92);
+    this.headMesh = new THREE.Mesh(this.headGeo, this.skinMaterial);
+    this.headMesh.position.set(0, 0.12, 0);
+    this.headMesh.castShadow = !this.isSoftwareGl;
+    this.headMesh.receiveShadow = !this.isSoftwareGl;
+    this.avatarGroup.add(this.headMesh);
+
+    // 5a-2. Pómulos (arcos cigomáticos) y Orejas con SSS translúcido
+    const cheekGeo = new THREE.SphereGeometry(0.22, 20, 16);
+    cheekGeo.scale(1.15, 0.72, 0.85);
+    const leftCheek = new THREE.Mesh(cheekGeo, this.skinMaterial);
+    leftCheek.position.set(-0.34, 0.02, 0.48);
+    const rightCheek = new THREE.Mesh(cheekGeo, this.skinMaterial);
+    rightCheek.position.set(0.34, 0.02, 0.48);
+    this.avatarGroup.add(leftCheek, rightCheek);
+
+    const earGeo = new THREE.TorusGeometry(0.14, 0.055, 12, 24);
+    earGeo.scale(0.65, 1.25, 0.65);
+    const leftEar = new THREE.Mesh(earGeo, this.skinMaterial);
+    leftEar.position.set(-0.63, 0.08, -0.02);
+    leftEar.rotation.y = -0.28;
+    const rightEar = new THREE.Mesh(earGeo, this.skinMaterial);
+    rightEar.position.set(0.63, 0.08, -0.02);
+    rightEar.rotation.y = 0.28;
+    this.avatarGroup.add(leftEar, rightEar);
+
+    // 5b. Arco superciliar (Brow Ridge)
+    const browGeo = new THREE.CapsuleGeometry(0.11, 0.42, 8, 16);
+    browGeo.rotateZ(Math.PI * 0.5);
+    browGeo.scale(1.0, 0.62, 0.72);
+    this.browMesh = new THREE.Mesh(browGeo, this.skinMaterial);
+    this.browMesh.position.set(0, 0.31, 0.56);
+    this.avatarGroup.add(this.browMesh);
+
+    // 5c. Puente nasal esculpido
+    const noseGeo = new THREE.ConeGeometry(0.105, 0.39, 18);
+    noseGeo.rotateX(Math.PI * 0.14);
+    noseGeo.scale(0.72, 1.0, 0.92);
+    this.noseMesh = new THREE.Mesh(noseGeo, this.skinMaterial);
+    this.noseMesh.position.set(0, 0.04, 0.68);
+    this.avatarGroup.add(this.noseMesh);
+
+    // 5d. Ojos multicapa hiperrealistas (esclerótica + iris + pupila + córnea + párpado)
+    const buildEyeRig = (sideX: number): { group: THREE.Group; eyelid: THREE.Mesh } => {
+      const group = new THREE.Group();
+      group.position.set(sideX, 0.21, 0.59);
+
+      const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.092, 24, 18), this.scleraMaterial);
+      const iris = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.014, 24), this.irisMaterial);
+      iris.rotation.x = Math.PI * 0.5;
+      iris.position.z = 0.083;
+
+      const pupil = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.016, 20), this.pupilMaterial);
+      pupil.rotation.x = Math.PI * 0.5;
+      pupil.position.z = 0.085;
+
+      const cornea = new THREE.Mesh(new THREE.SphereGeometry(0.095, 24, 18), this.corneaMaterial);
+      group.add(sclera, iris, pupil, cornea);
+
+      const lidGeo = new THREE.SphereGeometry(0.101, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.52);
+      const eyelid = new THREE.Mesh(lidGeo, this.skinMaterial);
+      eyelid.position.set(sideX, 0.215, 0.59);
+      eyelid.rotation.x = -Math.PI * 0.38;
+
+      this.avatarGroup.add(group, eyelid);
+      return { group, eyelid };
+    };
+
+    const leftRig = buildEyeRig(-0.22);
+    const rightRig = buildEyeRig(0.22);
+    this.leftEyeGroup = leftRig.group;
+    this.rightEyeGroup = rightRig.group;
+    this.leftEyelid = leftRig.eyelid;
+    this.rightEyelid = rightRig.eyelid;
+
+    // 5e. Mandíbula articulada + Labios + Cavidad Oral Oscura (Lip-Sync 3 bandas)
+    const upperLipGeo = new THREE.CapsuleGeometry(0.024, 0.17, 8, 16);
+    upperLipGeo.rotateZ(Math.PI * 0.5);
+    this.upperLipMesh = new THREE.Mesh(upperLipGeo, this.skinMaterial);
+    this.upperLipMesh.position.set(0, -0.24, 0.72);
+    this.avatarGroup.add(this.upperLipMesh);
+
+    const cavityGeo = new THREE.SphereGeometry(0.11, 18, 14);
+    cavityGeo.scale(1.25, 0.65, 0.5);
+    this.mouthCavityMesh = new THREE.Mesh(cavityGeo, this.oralCavityMaterial);
+    this.mouthCavityMesh.position.set(0, -0.285, 0.65);
+    this.avatarGroup.add(this.mouthCavityMesh);
+
+    this.jawGroup = new THREE.Group();
+    this.jawGroup.position.set(0, -0.32, 0.38);
+    const jawGeo = new THREE.SphereGeometry(0.45, 32, 24);
+    jawGeo.scale(0.90, 0.68, 0.92);
+    const jawMesh = new THREE.Mesh(jawGeo, this.skinMaterial);
+    jawMesh.position.set(0, -0.14, 0.05);
+    this.jawGroup.add(jawMesh);
+
+    const chinGeo = new THREE.SphereGeometry(0.14, 18, 14);
+    chinGeo.scale(1.1, 0.85, 0.9);
+    const chinMesh = new THREE.Mesh(chinGeo, this.skinMaterial);
+    chinMesh.position.set(0, -0.28, 0.34);
+    this.jawGroup.add(chinMesh);
+
+    const lipGeo = new THREE.TorusGeometry(0.125, 0.031, 14, 30);
+    lipGeo.scale(1.22, 0.52, 0.8);
+    this.mouthRing = new THREE.Mesh(lipGeo, this.skinMaterial);
+    this.mouthRing.position.set(0, 0.03, 0.36);
+    this.jawGroup.add(this.mouthRing);
+    this.avatarGroup.add(this.jawGroup);
+
+    // 5f. Cuello + Collar Rúnico + Manto de Hombros + Doble Halo Astrolabio Rúnico
+    const neckGeo = new THREE.CylinderGeometry(0.30, 0.36, 0.62, 24);
+    this.neckMesh = new THREE.Mesh(neckGeo, this.skinMaterial);
+    this.neckMesh.position.set(0, -0.86, -0.06);
+    this.avatarGroup.add(this.neckMesh);
+
+    const collarGeo = new THREE.TorusGeometry(0.42, 0.075, 16, 40);
+    collarGeo.rotateX(Math.PI * 0.48);
+    this.collarMesh = new THREE.Mesh(collarGeo, this.armorMaterial);
+    this.collarMesh.position.set(0, -1.04, -0.04);
+    this.avatarGroup.add(this.collarMesh);
+
+    const mantleGeo = new THREE.CylinderGeometry(0.48, 0.96, 0.52, 32);
+    mantleGeo.scale(1.25, 1.0, 0.72);
+    this.mantleMesh = new THREE.Mesh(mantleGeo, this.armorMaterial);
+    this.mantleMesh.position.set(0, -1.30, -0.08);
+    this.avatarGroup.add(this.mantleMesh);
+
+    const haloGeo = new THREE.TorusGeometry(1.38, 0.015, 10, 80);
+    this.runicRingMesh = new THREE.Mesh(haloGeo, this.ringMaterial);
+    this.runicRingMesh.position.set(0, 0.05, -0.45);
+    this.avatarGroup.add(this.runicRingMesh);
+
+    const outerHaloGeo = new THREE.TorusGeometry(1.68, 0.010, 8, 88);
+    this.outerRunicRingMesh = new THREE.Mesh(outerHaloGeo, this.outerRingMaterial);
+    this.outerRunicRingMesh.position.set(0, 0.05, -0.58);
+    this.outerRunicRingMesh.rotation.y = 0.22;
+    this.avatarGroup.add(this.outerRunicRingMesh);
+
+    // 6. Sistema GPU de 18,000 Biopíxeles (MorphogenesisTransition)
+    const targetParticles = config.particleCount ?? (this.isSoftwareGl ? 4500 : 18000);
+    this.morphogenesis = new MorphogenesisTransition(this.headGeo, {
+      particleCount: targetParticles,
+      edgeColor: this.dissolveHex,
+      coreColor: this.dissolveHex,
+      initialShape: config.initialSdf ?? 'runa_gar',
+      turbulence: this.turbulence,
+    });
+    this.avatarGroup.add(this.morphogenesis.points);
+
+    // Pre-compilar shaders si tenemos GPU hardware
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    // 7. Interacción orbital directa sobre el lienzo WebGL + Resiliencia de contexto
+    this.handlePointerDownBound = (e: PointerEvent) => {
+      this.dragOrbit.active = true;
+      this.dragOrbit.lastX = e.clientX;
+      this.renderer.domElement.style.cursor = 'grabbing';
+    };
+    this.handlePointerUpBound = () => {
+      this.dragOrbit.active = false;
+      this.renderer.domElement.style.cursor = 'grab';
+    };
+    this.handlePointerMoveBound = (e: PointerEvent) => {
+      if (!this.dragOrbit.active) return;
+      const dx = e.clientX - this.dragOrbit.lastX;
+      this.dragOrbit.lastX = e.clientX;
+      this.dragOrbit.yaw = THREE.MathUtils.clamp(this.dragOrbit.yaw + dx * 0.008, -1.45, 1.45);
+    };
+    this.handleContextLostBound = (e: Event) => {
+      e.preventDefault();
+      this.isContextLost = true;
+      window.cancelAnimationFrame(this.frameId);
+      window.clearTimeout(this.frameId);
+    };
+    this.handleContextRestoredBound = () => {
+      this.isContextLost = false;
+      this.lastTickTime = performance.now();
+      this.scheduleNextTick();
+    };
+
+    this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDownBound);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLostBound);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.handleContextRestoredBound);
+    window.addEventListener('pointerup', this.handlePointerUpBound);
+    window.addEventListener('pointermove', this.handlePointerMoveBound);
+
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(this.container);
+
+    // Iniciar ciclo a 60 FPS (con pacing seguro en software WebGL)
+    this.lastTickTime = performance.now();
+    this.scheduleNextTick();
+  }
+
+  public handleResize(): void {
+    if (this.isDisposed) return;
+    const w = Math.max(320, this.container.clientWidth || 640);
+    const h = Math.max(240, this.container.clientHeight || 400);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h, false);
+  }
+
+  /**
+   * Inicializa o reanuda el motor Web Audio (Formantes + Tagelharpa + LipSync + Módem FSK).
+   */
+  public ensureAudioEngine(): AudioContext {
+    if (!this.audioCtx) {
+      const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      this.audioCtx = new AudioCtor();
+
+      this.masterGain = this.audioCtx.createGain();
+      this.masterGain.gain.value = 0.88;
+
+      this.musicBusGain = this.audioCtx.createGain();
+      this.musicBusGain.gain.value = 0.72;
+
+      this.voiceBusGain = this.audioCtx.createGain();
+      this.voiceBusGain.gain.value = 0.95;
+
+      this.lipSync = new ProceduralLipSync(this.audioCtx, {
+        fftSize: 512,
+        attackSpeed: 0.45,
+        releaseSpeed: 0.2,
+        noiseGate: 0.05,
+        gainMultiplier: 1.7,
+      });
+
+      this.musicAnalyser = this.audioCtx.createAnalyser();
+      this.musicAnalyser.fftSize = 256;
+      this.musicAnalyser.smoothingTimeConstant = 0.7;
+      this.musicFreqData = new Uint8Array(new ArrayBuffer(this.musicAnalyser.frequencyBinCount));
+
+      // Módem Acústico FSK de 4 bits acoplado al bus musical
+      this.acousticModem = new AcousticCodeModem(this.audioCtx, {
+        carrierGain: 0.045,
+        threshold: 42,
+      });
+
+      this.voiceBusGain.connect(this.lipSync.getInputNode());
+      this.lipSync.getInputNode().connect(this.masterGain);
+
+      this.musicBusGain.connect(this.musicAnalyser);
+      this.musicAnalyser.connect(this.masterGain);
+      this.acousticModem.attachToMusicBus(this.musicBusGain);
+
+      this.masterGain.connect(this.audioCtx.destination);
+      this.broadcastAudioDest = this.audioCtx.createMediaStreamDestination();
+      this.masterGain.connect(this.broadcastAudioDest);
+    }
+
+    if (this.audioCtx.state === 'suspended') {
+      this.audioCtx.resume().catch(() => {});
+    }
+    return this.audioCtx;
+  }
+
+  public setMorphProgress(value: number): void {
+    this.morphTarget = THREE.MathUtils.clamp(value, 0, 1);
+  }
+
+  public setTurbulence(value: number): void {
+    this.turbulence = THREE.MathUtils.clamp(value, 0.1, 3.0);
+  }
+
+  public setSdfShape(shape: BiopixelSdfShape): void {
+    this.morphogenesis.setSdfTarget(shape);
+  }
+
+  public setSkinColor(hex: string): void {
+    this.skinMaterial.updateUniforms({ skinColor: hex });
+  }
+
+  public setFresnelColor(hex: string): void {
+    this.dissolveHex = hex;
+    this.skinMaterial.updateUniforms({ fresnelTint: hex });
+    this.morphogenesis.update({
+      time: performance.now() * 0.001,
+      morphProgress: this.morphCurrent,
+      voiceEnergy: 0,
+      coreColor: hex,
+      edgeColor: hex,
+    });
+    this.ringMaterial.emissive.set(hex);
+    this.ringMaterial.color.set(hex);
+    this.irisMaterial.emissive.set(hex);
+  }
+
+  public setCameraMode(mode: CameraPresetMode): void {
+    this.cameraMode = mode;
+  }
+
+  public getDomCanvas(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  /**
+   * Expone un MediaStream combinado (WebGL 3D + Web Audio) para conectarlo directo al MCR (PGM / PVW).
+   */
+  public captureBroadcastStream(fps = 30): MediaStream {
+    const canvasStream = this.renderer.domElement.captureStream(fps);
+    if (this.broadcastAudioDest) {
+      this.broadcastAudioDest.stream.getAudioTracks().forEach((track) => {
+        canvasStream.addTrack(track);
+      });
+    }
+    return canvasStream;
+  }
+
+  /**
+   * Dispara síntesis vocal de formantes F1/F2/F3 con Auto-Ducking y Lip-Sync 3D en tiempo real.
+   */
+  public speakFormantText(text: string, baseHz = 185): number {
+    const ctx = this.ensureAudioEngine();
+    if (!this.voiceBusGain) return 0;
+
+    this.speechTimers.forEach((id) => window.clearTimeout(id));
+    this.speechTimers = [];
+
+    const norm = text
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    const now = ctx.currentTime;
+    let offset = 0;
+
+    const glottal = ctx.createOscillator();
+    glottal.type = 'sawtooth';
+    glottal.frequency.setValueAtTime(baseHz, now);
+
+    const vibrato = ctx.createOscillator();
+    const vibGain = ctx.createGain();
+    vibrato.frequency.value = 5.4;
+    vibGain.gain.value = 3.2;
+    vibrato.connect(vibGain);
+    vibGain.connect(glottal.frequency);
+
+    const f1 = ctx.createBiquadFilter(); f1.type = 'bandpass'; f1.Q.value = 6;
+    const f2 = ctx.createBiquadFilter(); f2.type = 'bandpass'; f2.Q.value = 8;
+    const f3 = ctx.createBiquadFilter(); f3.type = 'bandpass'; f3.Q.value = 10;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+
+    glottal.connect(f1); glottal.connect(f2); glottal.connect(f3);
+    f1.connect(env); f2.connect(env); f3.connect(env);
+    env.connect(this.voiceBusGain);
+
+    const bufSize = Math.floor(ctx.sampleRate * 0.35);
+    const noiseBuf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
+    const out = noiseBuf.getChannelData(0);
+    for (let i = 0; i < bufSize; i++) out[i] = Math.random() * 2 - 1;
+
+    this.setAutoDucking(true);
+
+    for (let i = 0; i < norm.length; i++) {
+      const ch = norm[i];
+      const p = PHONEME_FORMANTS[ch] || { f1: 420, f2: 1400, f3: 2450, dur: 0.075 };
+      const t = now + offset;
+
+      if (p.pause) {
+        env.gain.setTargetAtTime(0.0001, t, 0.02);
+      } else {
+        const pitchContour = baseHz * (1 + 0.06 * Math.sin(i * 0.45));
+        glottal.frequency.setTargetAtTime(pitchContour, t, 0.02);
+        f1.frequency.setTargetAtTime(p.f1, t, 0.02);
+        f2.frequency.setTargetAtTime(p.f2, t, 0.02);
+        f3.frequency.setTargetAtTime(p.f3, t, 0.02);
+        env.gain.setTargetAtTime(p.fric ? 0.16 : 0.46, t, 0.015);
+
+        if (p.fric) {
+          const ns = ctx.createBufferSource();
+          ns.buffer = noiseBuf;
+          const nf = ctx.createBiquadFilter();
+          nf.type = 'bandpass';
+          nf.frequency.value = p.noise ?? 4500;
+          nf.Q.value = 2.5;
+          const ng = ctx.createGain();
+          ng.gain.setValueAtTime(0.001, t);
+          ng.gain.linearRampToValueAtTime(0.2, t + 0.02);
+          ng.gain.exponentialRampToValueAtTime(0.001, t + p.dur);
+          ns.connect(nf); nf.connect(ng); ng.connect(this.voiceBusGain);
+          ns.start(t);
+          ns.stop(t + p.dur + 0.02);
+        }
+      }
+      offset += p.dur;
+    }
+
+    env.gain.setTargetAtTime(0.0001, now + offset, 0.04);
+    glottal.start(now);
+    vibrato.start(now);
+    glottal.stop(now + offset + 0.16);
+    vibrato.stop(now + offset + 0.16);
+
+    const timerId = window.setTimeout(() => {
+      this.setAutoDucking(false);
+    }, Math.ceil((offset + 0.18) * 1000));
+    this.speechTimers.push(timerId);
+    return offset;
+  }
+
+  private getRockDriveCurve(): Float32Array<ArrayBuffer> {
+    if (!this.rockDriveCurve) {
+      const samples = 256;
+      const curve = new Float32Array(new ArrayBuffer(samples * 4));
+      for (let i = 0; i < samples; i++) {
+        const x = (i * 2) / samples - 1;
+        curve[i] = Math.tanh(x * 2.8);
+      }
+      this.rockDriveCurve = curve;
+    }
+    return this.rockDriveCurve;
+  }
+
+  /**
+   * Emite una nota de Tagelharpa acompañada de un comando ultrasónico FSK (AcousticCodeModem)
+   * que el receptor de biopíxeles decodifica en directo desde la onda de audio.
+   */
+  public triggerRunePulse(
+    freqHz = P33_BASE_HZ,
+    durationSec = 1.15,
+    command: BiopixelCommand = BiopixelCommand.FORM_RUNE_GAR
+  ): void {
+    const ctx = this.ensureAudioEngine();
+    if (!this.musicBusGain || !this.acousticModem) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const drone = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+
+    osc.type = 'sawtooth';
+    drone.type = 'sawtooth';
+    osc.frequency.setValueAtTime(freqHz, now);
+    drone.frequency.setValueAtTime(freqHz * 1.5, now);
+
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(freqHz * 2.4, now);
+    filter.Q.value = 2.4;
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.32, now + 0.06);
+    gain.gain.setTargetAtTime(0.18, now + durationSec * 0.4, 0.15);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+
+    osc.connect(filter);
+    drone.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.musicBusGain);
+
+    osc.start(now);
+    drone.start(now);
+    osc.stop(now + durationSec + 0.05);
+    drone.stop(now + durationSec + 0.05);
+
+    this.acousticModem.injectCommandIntoMusic(this.musicBusGain, command, now + 0.02);
+  }
+
+  /**
+   * Inyecta un acorde rúnico / rock nórdico desde el Teclado Acusto-Óptico inferior:
+   * - Sintetiza cuerdas Tagelharpa + sub-bajo P₃₃ con saturación armónica
+   * - Ajusta en tiempo real la viscosidad 10D, la silueta SDF y el tono de disolución de los 18,000 biopíxeles
+   * - Emite el comando FSK de 4 bits embebido en la señal sonora
+   */
+  public injectRunicChord(chord: RunicChordPayload, durationSec = 1.65): void {
+    const ctx = this.ensureAudioEngine();
+    if (!this.musicBusGain || !this.acousticModem) return;
+
+    const now = ctx.currentTime;
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = this.getRockDriveCurve();
+    shaper.oversample = '2x';
+
+    const resonantFilter = ctx.createBiquadFilter();
+    resonantFilter.type = 'lowpass';
+    resonantFilter.frequency.setValueAtTime(chord.freqsHz[0] * 5.2, now);
+    resonantFilter.frequency.exponentialRampToValueAtTime(chord.freqsHz[0] * 2.1, now + durationSec);
+    resonantFilter.Q.value = 3.2;
+
+    const chordGain = ctx.createGain();
+    chordGain.gain.setValueAtTime(0.0001, now);
+    chordGain.gain.linearRampToValueAtTime(0.28, now + 0.045);
+    chordGain.gain.setTargetAtTime(0.16, now + durationSec * 0.45, 0.22);
+    chordGain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+
+    shaper.connect(resonantFilter);
+    resonantFilter.connect(chordGain);
+    chordGain.connect(this.musicBusGain);
+
+    chord.freqsHz.forEach((hz, idx) => {
+      const voiceOsc = ctx.createOscillator();
+      voiceOsc.type = idx === 0 ? 'sawtooth' : 'triangle';
+      voiceOsc.frequency.setValueAtTime(hz, now);
+      voiceOsc.detune.setValueAtTime((idx - 1) * 4.5, now);
+
+      const subGain = ctx.createGain();
+      subGain.gain.value = idx === 0 ? 0.42 : 0.28;
+
+      voiceOsc.connect(subGain);
+      subGain.connect(shaper);
+      voiceOsc.start(now);
+      voiceOsc.stop(now + durationSec + 0.06);
+    });
+
+    // Sub-octava industrial P₃₃ para cuerpo de cuerdas graves
+    const subOsc = ctx.createOscillator();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(chord.freqsHz[0] * 0.5, now);
+    const subBassGain = ctx.createGain();
+    subBassGain.gain.setValueAtTime(0.001, now);
+    subBassGain.gain.linearRampToValueAtTime(0.22, now + 0.05);
+    subBassGain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+    subOsc.connect(subBassGain);
+    subBassGain.connect(this.musicBusGain);
+    subOsc.start(now);
+    subOsc.stop(now + durationSec + 0.06);
+
+    // Actualizar tono de disolución, viscosidad 10D, SDF y Fresnel en tiempo real
+    this.activeChordLabel = chord.label;
+    this.dissolveHex = chord.dissolveHex;
+    this.setTurbulence(chord.viscosity);
+    this.setMorphProgress(chord.morphTarget);
+    this.setSdfShape(chord.sdfShape);
+    this.skinMaterial.updateUniforms({ fresnelTint: chord.dissolveHex });
+    this.morphogenesis.update({
+      time: performance.now() * 0.001,
+      morphProgress: this.morphCurrent,
+      voiceEnergy: 0.45,
+      edgeColor: chord.dissolveHex,
+      coreColor: chord.coreHex,
+    });
+    this.ringMaterial.emissive.set(chord.coreHex);
+    this.ringMaterial.color.set(chord.dissolveHex);
+    this.irisMaterial.emissive.set(chord.dissolveHex);
+    this.outerRingMaterial.emissive.set(chord.coreHex);
+
+    this.acousticModem.injectCommandIntoMusic(this.musicBusGain, chord.fskCommand, now + 0.02);
+  }
+
+  /**
+   * Ejecuta un capítulo del cuento procedural: narra por formantes (con Auto-Ducking 45%),
+   * ajusta cámara y dispara un acorde P₃₃ sincronizado.
+   */
+  public playProceduralTale(params: {
+    text: string;
+    pitchHz?: number;
+    camera: CameraPresetMode;
+    chord: RunicChordPayload;
+  }): number {
+    this.setCameraMode(params.camera);
+    this.injectRunicChord(params.chord, 2.4);
+    return this.speakFormantText(params.text, params.pitchHz ?? 164);
+  }
+
+  /**
+   * Detiene la reproducción secuencial de una producción .galdr.json sin apagar el motor 3D.
+   */
+  public stopProductionPackage(): void {
+    this.isProductionPlaying = false;
+    this.productionTimers.forEach((id) => window.clearTimeout(id));
+    this.productionTimers = [];
+    this.speechTimers.forEach((id) => window.clearTimeout(id));
+    this.speechTimers = [];
+    this.setAutoDucking(false);
+  }
+
+  /**
+   * Aplica únicamente la puesta en escena visual 3D/10D de una escena (sin despertar Web Audio).
+   */
+  public applySceneVisuals(scene: GaldrScene, idx = 0): void {
+    const primaryRuna = buscarRunaPorGlifo(scene.runeGlyph) ?? RUNAS_33[idx % RUNAS_33.length];
+    const safeSdf: BiopixelSdfShape =
+      scene.sdfShape === 'runa_gar' ||
+      scene.sdfShape === 'runa_os' ||
+      scene.sdfShape === 'drakkar' ||
+      scene.sdfShape === 'yggdrasil'
+        ? scene.sdfShape
+        : primaryRuna.sdfShape;
+
+    const safeCam: CameraPresetMode =
+      scene.camera === 'primer_plano' ||
+      scene.camera === 'plano_medio' ||
+      scene.camera === 'panoramica_runica'
+        ? scene.camera
+        : 'plano_medio';
+
+    const dissolveHex = scene.dissolveHex || primaryRuna.dissolveHex;
+    const viscosity = Number.isFinite(scene.viscosity) ? scene.viscosity : primaryRuna.viscosity;
+    const morphTarget = Number.isFinite(scene.morphTarget) ? scene.morphTarget : 0.45;
+
+    this.activeChordLabel = `${primaryRuna.glyph} ${primaryRuna.nombre} · p=${primaryRuna.primo} · ${scene.speaker}`;
+    this.dissolveHex = dissolveHex;
+    this.setCameraMode(safeCam);
+    this.setTurbulence(viscosity);
+    this.setMorphProgress(morphTarget);
+    this.setSdfShape(safeSdf);
+    this.skinMaterial.updateUniforms({ fresnelTint: dissolveHex });
+    this.morphogenesis.update({
+      time: performance.now() * 0.001,
+      morphProgress: this.morphCurrent,
+      voiceEnergy: 0.25,
+      edgeColor: dissolveHex,
+      coreColor: primaryRuna.coreHex,
+    });
+    this.ringMaterial.emissive.set(primaryRuna.coreHex);
+    this.ringMaterial.color.set(dissolveHex);
+    this.irisMaterial.emissive.set(dissolveHex);
+    this.outerRingMaterial.emissive.set(primaryRuna.coreHex);
+  }
+
+  /**
+   * Ejecuta automáticamente una producción completa (.galdr.json) generada por el Director IA,
+   * leyendo las 33 runas Futhorc y leyes físicas directamente desde la memoria del motor.
+   */
+  public playProductionPackage(
+    pkg: GaldrProductionPackage,
+    callbacks: {
+      onSceneChange?: (scene: GaldrScene, index: number) => void;
+      onComplete?: () => void;
+    } = {},
+    startIndex = 0,
+    options: { silentVisualOnly?: boolean } = {}
+  ): void {
+    this.stopProductionPackage();
+    if (!pkg.scenes || pkg.scenes.length === 0) return;
+
+    const silentVisualOnly = Boolean(options.silentVisualOnly);
+    if (!silentVisualOnly) {
+      this.ensureAudioEngine();
+    }
+    this.isProductionPlaying = true;
+
+    const runSceneAt = (idx: number) => {
+      if (this.isDisposed || !this.isProductionPlaying) return;
+      if (idx >= pkg.scenes.length) {
+        this.isProductionPlaying = false;
+        callbacks.onComplete?.();
+        return;
+      }
+
+      const scene = pkg.scenes[idx];
+      callbacks.onSceneChange?.(scene, idx);
+
+      if (silentVisualOnly) {
+        this.applySceneVisuals(scene, idx);
+        const visualLineWords = (scene.englishLine || scene.spanishLine || '').split(/\s+/).length;
+        const nextDelayMs = Math.max(4200, Math.min(7500, visualLineWords * 340));
+        const nextTimer = window.setTimeout(() => runSceneAt(idx + 1), nextDelayMs);
+        this.productionTimers.push(nextTimer);
+        return;
+      }
+
+      const primaryRuna = buscarRunaPorGlifo(scene.runeGlyph) ?? RUNAS_33[idx % RUNAS_33.length];
+      const safeSdf: BiopixelSdfShape =
+        scene.sdfShape === 'runa_gar' ||
+        scene.sdfShape === 'runa_os' ||
+        scene.sdfShape === 'drakkar' ||
+        scene.sdfShape === 'yggdrasil'
+          ? scene.sdfShape
+          : primaryRuna.sdfShape;
+
+      const safeCam: CameraPresetMode =
+        scene.camera === 'primer_plano' ||
+        scene.camera === 'plano_medio' ||
+        scene.camera === 'panoramica_runica'
+          ? scene.camera
+          : 'plano_medio';
+
+      const safeInst: keyof typeof PRESETS_INSTRUMENTOS =
+        scene.instrument in PRESETS_INSTRUMENTOS ? scene.instrument : 'RockTagelharpa';
+
+      const chordPayload: RunicChordPayload = {
+        id: `ai_scene_${scene.sceneNumber}_${primaryRuna.primo}`,
+        label: `${primaryRuna.glyph} ${primaryRuna.nombre} · p=${primaryRuna.primo} · ${scene.speaker}`,
+        freqsHz: [primaryRuna.frecuenciaHz, primaryRuna.frecuenciaHz * 1.5, primaryRuna.frecuenciaHz * 2],
+        dissolveHex: scene.dissolveHex || primaryRuna.dissolveHex,
+        coreHex: primaryRuna.coreHex,
+        viscosity: Number.isFinite(scene.viscosity) ? scene.viscosity : primaryRuna.viscosity,
+        morphTarget: Number.isFinite(scene.morphTarget) ? scene.morphTarget : 0.45,
+        sdfShape: safeSdf,
+        fskCommand: primaryRuna.fskCommand,
+      };
+
+      this.setCameraMode(safeCam);
+      this.injectRunicChord(chordPayload, 2.2);
+
+      // Arpegio instrumental de las runas elegidas por la IA (memoria interna P₃₃)
+      const seq = Array.isArray(scene.runeSequence) && scene.runeSequence.length > 0
+        ? scene.runeSequence
+        : [primaryRuna.glyph];
+
+      seq.slice(0, 6).forEach((glyph, stepIdx) => {
+        const r = buscarRunaPorGlifo(glyph) ?? primaryRuna;
+        const noteTimer = window.setTimeout(() => {
+          if (this.isDisposed || !this.isProductionPlaying) return;
+          tocarInstrumento(r.frecuenciaHz, safeInst, 0.48, {
+            faseZ4: (stepIdx % 4) as 0 | 1 | 2 | 3,
+            driveTanh: safeInst === 'RockTagelharpa' ? 3.1 : 1.9,
+            volumen: 0.72,
+          });
+        }, stepIdx * 360);
+        this.productionTimers.push(noteTimer);
+      });
+
+      const spokenDurSec = this.speakFormantText(
+        scene.englishLine || scene.spanishLine,
+        Number.isFinite(scene.voicePitchHz) ? scene.voicePitchHz : 162
+      );
+
+      const nextDelayMs = Math.max(2400, Math.ceil((spokenDurSec + 0.85) * 1000));
+      const nextTimer = window.setTimeout(() => runSceneAt(idx + 1), nextDelayMs);
+      this.productionTimers.push(nextTimer);
+    };
+
+    runSceneAt(Math.max(0, Math.min(startIndex, pkg.scenes.length - 1)));
+  }
+
+  private setAutoDucking(active: boolean): void {
+    if (!this.audioCtx || !this.musicBusGain) return;
+    const now = this.audioCtx.currentTime;
+    if (active) {
+      // Atenuación automática exacta del 45% sobre el bus musical (0.72 * 0.55 = 0.396)
+      this.musicBusGain.gain.setTargetAtTime(0.396, now, 0.08);
+      this.duckingPercent = 45;
+    } else {
+      this.musicBusGain.gain.setTargetAtTime(0.72, now, 0.25);
+      this.duckingPercent = 0;
+    }
+  }
+
+  private applyAcousticCommand(cmd: BiopixelCommand): void {
+    switch (cmd) {
+      case BiopixelCommand.IDLE_LIQUID:
+        this.setMorphProgress(0.25);
+        this.setTurbulence(0.75);
+        break;
+      case BiopixelCommand.FORM_RUNE_GAR:
+        this.setSdfShape('runa_gar');
+        this.setMorphProgress(0.92);
+        this.setTurbulence(1.35);
+        break;
+      case BiopixelCommand.FORM_AVATAR:
+        this.setMorphProgress(0.0);
+        this.setTurbulence(0.45);
+        break;
+      case BiopixelCommand.ACTION_WALK:
+        this.walkWaveImpulse = 1.0;
+        break;
+      case BiopixelCommand.ACTION_SPEAK_GLOW:
+        this.setSdfShape('runa_os');
+        this.setMorphProgress(0.45);
+        break;
+      case BiopixelCommand.DISSOLVE_STORM:
+        this.setSdfShape('drakkar');
+        this.setMorphProgress(1.0);
+        this.setTurbulence(2.35);
+        break;
+    }
+  }
+
+  private scheduleNextTick(): void {
+    if (this.isDisposed) return;
+    if (this.isSoftwareGl) {
+      this.afterDraw(() => this.tick());
+    } else {
+      this.frameId = window.requestAnimationFrame(() => this.tick());
+    }
+  }
+
+  private afterDraw(cb: () => void): void {
+    if (this.isDisposed) return;
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (!gl || typeof gl.fenceSync !== 'function') {
+      this.frameId = window.setTimeout(cb, 80);
+      return;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.isDisposed) {
+        if (sync) gl.deleteSync(sync);
+        return;
+      }
+      const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private tick(): void {
+    if (this.isDisposed || this.isContextLost) return;
+
+    const tickStartMs = performance.now();
+    const dt = Math.min(0.05, Math.max(0.001, (tickStartMs - this.lastTickTime) / 1000));
+    this.lastTickTime = tickStartMs;
+    const t = tickStartMs * 0.001;
+
+    const instFps = 1 / dt;
+    this.fpsSmoothed = THREE.MathUtils.damp(this.fpsSmoothed, instFps, 4.0, dt);
+
+    // 1. Leer visemas 3 bandas + Módem Acústico FSK + música FFT
+    let viseme: VisemeState = {
+      jawOpen: 0,
+      mouthFunnel: 0,
+      mouthStretch: 0,
+      isSpeaking: false,
+      totalEnergy: 0,
+    };
+
+    if (this.lipSync) {
+      viseme = this.lipSync.update();
+      if (viseme.isSpeaking && this.duckingPercent === 0) {
+        this.setAutoDucking(true);
+      } else if (!viseme.isSpeaking && this.duckingPercent > 0 && this.speechTimers.length === 0) {
+        this.setAutoDucking(false);
+      }
+    }
+
+    if (this.acousticModem && this.audioCtx) {
+      const decoded = this.acousticModem.listenFrame(this.audioCtx.currentTime);
+      if (decoded !== null) {
+        this.applyAcousticCommand(decoded);
+      }
+    }
+
+    let musicBassEnergy = 0;
+    if (this.musicAnalyser && this.musicFreqData) {
+      this.musicAnalyser.getByteFrequencyData(this.musicFreqData);
+      musicBassEnergy = (this.musicFreqData[1] + this.musicFreqData[2] + this.musicFreqData[3]) / (3 * 255);
+    }
+
+    const combinedEnergy = Math.min(1, viseme.totalEnergy + musicBassEnergy * 0.45);
+
+    // 2. Interpolación exponencial suave de morfogénesis (Zero-Snap)
+    this.morphCurrent = THREE.MathUtils.damp(this.morphCurrent, this.morphTarget, 4.5, dt);
+    this.walkWaveImpulse = THREE.MathUtils.damp(this.walkWaveImpulse, 0, 3.0, dt);
+
+    // 3. Actualizar Shader SSS + Biopíxeles GPU
+    this.skinMaterial.updateUniforms({
+      time: t,
+      morphProgress: this.morphCurrent,
+      voiceEnergy: combinedEnergy,
+      viscosity: this.turbulence,
+    });
+
+    this.morphogenesis.update({
+      time: t,
+      morphProgress: this.morphCurrent,
+      voiceEnergy: combinedEnergy,
+      turbulence: this.turbulence,
+    });
+
+    // 4. Cinemática orgánica del avatar + Sacadas oculares + Lip-Sync mandibular
+    const idleYaw = Math.sin(t * 0.62) * 0.12 + this.dragOrbit.yaw;
+    const idlePitch = Math.sin(t * 0.98) * 0.04;
+    this.avatarGroup.rotation.y = idleYaw;
+    this.avatarGroup.rotation.x = idlePitch;
+    this.avatarGroup.position.y = Math.sin(t * 1.55) * 0.025 + Math.sin(t * 7.5) * 0.04 * this.walkWaveImpulse;
+
+    // Sacadas oculares sutiles y parpadeo suave mediante párpado superior
+    const gazeX = Math.sin(t * 0.9) * 0.075 + Math.sin(t * 2.7) * 0.025;
+    const gazeY = Math.cos(t * 0.7) * 0.035;
+    this.leftEyeGroup.rotation.y = gazeX;
+    this.leftEyeGroup.rotation.x = gazeY;
+    this.rightEyeGroup.rotation.y = gazeX;
+    this.rightEyeGroup.rotation.x = gazeY;
+
+    const blinkCycle = t % 4.4;
+    const blinkT = blinkCycle > 4.22 ? Math.sin(((blinkCycle - 4.22) / 0.18) * Math.PI) : 0;
+    const lidAngle = -Math.PI * 0.38 + blinkT * (Math.PI * 0.56);
+    this.leftEyelid.rotation.x = lidAngle;
+    this.rightEyelid.rotation.x = lidAngle;
+
+    // Articulación mandibular, labios y apertura de cavidad oral
+    this.jawGroup.position.y = -0.32 - viseme.jawOpen * 0.15;
+    this.jawGroup.rotation.x = viseme.jawOpen * 0.26;
+    this.mouthRing.scale.set(
+      1.22 + viseme.mouthStretch * 0.45 - viseme.mouthFunnel * 0.32,
+      0.52 + viseme.jawOpen * 0.92 + viseme.mouthFunnel * 0.38,
+      0.8
+    );
+    this.mouthCavityMesh.scale.set(
+      1.0 + viseme.mouthStretch * 0.25,
+      0.35 + viseme.jawOpen * 1.35 + viseme.mouthFunnel * 0.5,
+      1.0
+    );
+
+    // Doble halo rúnico contrarrotante reactivo a la señal vocal y P₃₃
+    this.runicRingMesh.rotation.z = t * 0.25;
+    this.outerRunicRingMesh.rotation.z = -t * 0.16;
+    this.outerRunicRingMesh.rotation.x = Math.sin(t * 0.4) * 0.14;
+    this.ringMaterial.emissiveIntensity = 0.28 + combinedEnergy * 0.95;
+    this.outerRingMaterial.emissiveIntensity = 0.22 + musicBassEnergy * 0.85;
+
+    // 5. Cámara cinematográfica suavizada con micro-respiración broadcast
+    let targetZ = 4.05;
+    let targetY = 0.08;
+    let targetX = Math.sin(t * 0.35) * 0.08;
+    if (this.cameraMode === 'plano_medio') {
+      targetZ = 4.95;
+      targetY = -0.05;
+      targetX = Math.sin(t * 0.3) * 0.14;
+    } else if (this.cameraMode === 'panoramica_runica') {
+      targetZ = 5.85;
+      targetY = 0.14;
+      targetX = Math.sin(t * 0.25) * 0.24;
+    }
+    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, targetX, 3.2, dt);
+    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, targetZ, 3.6, dt);
+    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, targetY, 3.6, dt);
+    this.camera.lookAt(0, -0.08, 0);
+
+    // 6. Renderizar cuadro WebGL
+    this.renderer.render(this.scene, this.camera);
+
+    const frameEndMs = performance.now();
+    this.computeMsSmoothed = THREE.MathUtils.damp(
+      this.computeMsSmoothed,
+      Math.max(0.08, frameEndMs - tickStartMs),
+      6.0,
+      dt
+    );
+
+    // 7. Emitir telemetría hacia React (~12 Hz para no saturar reconciliación DOM)
+    if (this.onTelemetry && frameEndMs - this.lastTelemetryEmit > 85) {
+      this.lastTelemetryEmit = frameEndMs;
+      const modemTel = this.acousticModem?.getSpectrumTelemetry();
+      this.onTelemetry({
+        fps: Math.round(this.fpsSmoothed),
+        frameComputeMs: Number(this.computeMsSmoothed.toFixed(2)),
+        particleCount: this.morphogenesis.getParticleCount(),
+        baseFreqHz: P33_BASE_HZ,
+        morphProgress: this.morphCurrent,
+        turbulence: this.turbulence,
+        sdfShape: this.morphogenesis.getSdfTarget(),
+        cameraMode: this.cameraMode,
+        viseme: { ...viseme },
+        duckingPercent: this.duckingPercent,
+        activeChordLabel: this.activeChordLabel,
+        dissolveHex: this.dissolveHex,
+        lastModemCommand: modemTel?.lastDecodedCommand ?? null,
+        modemPacketCount: modemTel?.packetCount ?? 0,
+        isAudioReady: Boolean(this.audioCtx && this.audioCtx.state === 'running'),
+        isContextLost: this.isContextLost,
+      });
+    }
+
+    this.scheduleNextTick();
+  }
+
+  public dispose(): void {
+    if (this.isDisposed) return;
+    this.isDisposed = true;
+
+    window.cancelAnimationFrame(this.frameId);
+    window.clearTimeout(this.frameId);
+    this.stopProductionPackage();
+
+    this.resizeObserver.disconnect();
+    this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDownBound);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLostBound);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.handleContextRestoredBound);
+    window.removeEventListener('pointerup', this.handlePointerUpBound);
+    window.removeEventListener('pointermove', this.handlePointerMoveBound);
+
+    this.avatarGroup.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.geometry.dispose();
+      }
+    });
+    this.studioStageGroup.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        mesh.geometry.dispose();
+      }
+    });
+
+    this.skinMaterial.dispose();
+    this.armorMaterial.dispose();
+    this.scleraMaterial.dispose();
+    this.irisMaterial.dispose();
+    this.pupilMaterial.dispose();
+    this.corneaMaterial.dispose();
+    this.oralCavityMaterial.dispose();
+    this.stageFloorMaterial.dispose();
+    this.ringMaterial.dispose();
+    this.outerRingMaterial.dispose();
+    this.morphogenesis.dispose();
+    this.envRenderTarget.dispose();
+
+    if (this.acousticModem) {
+      this.acousticModem.detachFromMusicBus();
+    }
+    if (this.audioCtx) {
+      this.audioCtx.close().catch(() => {});
+    }
+
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentElement === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

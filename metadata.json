@@ -1,0 +1,11 @@
+{
+  "name": " Helix OS — Lenguaje Simbólico, CON TV",
+  "description": "Televisora Nórdica Procedural de Biopíxeles P33, Estudio 3D/10D, Pauta Comercial en Vivo y Master MCR sobre Motor HELIX / CRISTAL TV",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
